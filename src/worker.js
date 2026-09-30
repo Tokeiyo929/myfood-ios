@@ -14,9 +14,15 @@ const CONFIG = {
 };
 
 const PREFERENCE_VALUES = new Set(Object.values(CONFIG.preferences).map(item => item.value));
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
 
 const json = (v, status = 200) => new Response(JSON.stringify(v), {
-  status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  status,
+  headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS },
 });
 
 async function cosSignedUrl(env, key) {
@@ -65,15 +71,25 @@ function cosConfig(env) {
 
 async function cosPut(env, key, body, contentType) {
   const { secretId, secretKey, host } = cosConfig(env);
-  const now = Math.floor(Date.now() / 1000);
-  const signTime = `${now - 60};${now + CONFIG.image.upload_signed_url_expiry}`;
-  const keyStr = `host=${host}`;
+  const path = "/" + key;
+  const formatStr = `put
+${path}
+
+host=${host}
+`;
+  const sha1Hex = await sha1HexStr(formatStr);
+  const now = Math.floor(Date.now() / 1000) - 60;
+  const end = now + CONFIG.image.upload_signed_url_expiry;
+  const signTime = `${now};${end}`;
+  const strToSign = `sha1
+${signTime}
+${sha1Hex}
+`;
   const signKey = await hmacSha1(signTime, secretKey);
-  const stringToSign = `put\n/${key}\n${keyStr}\n`;
-  const signature = await hmacSha1(stringToSign, signKey);
+  const signature = await hmacSha1(strToSign, signKey);
   const auth = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
   const url = `https://${host}/${key}`;
-  const response = await fetch(url, { method: "PUT", headers: { Host: host, Authorization: auth, "Content-Type": contentType }, body });
+  const response = await fetch(url, { method: "PUT", headers: { Authorization: auth, "Content-Type": contentType }, body });
   if (!response.ok) throw new Error(`COS upload failed: ${response.status}`);
 }
 
@@ -100,6 +116,7 @@ export default {
     const path = url.pathname;
 
     try {
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
       if (path === "/api/config") {
         return json({ pagination: CONFIG.pagination, image: CONFIG.image, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
       }
