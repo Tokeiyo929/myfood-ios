@@ -21,15 +21,29 @@ async function cosSignedUrl(env, key) {
   if (!key) return "";
   const { COS_SECRET_ID: secretId, COS_SECRET_KEY: secretKey, COS_BUCKET: bucket, COS_REGION: region } = env;
   const host = `${bucket}.cos.${region}.myqcloud.com`;
-  const expires = Math.floor(Date.now() / 1000) + 900;
-  const signTime = `${expires - 900};${expires}`;
-  const keyStr = `host=${host}`;
-  const pathKey = "/" + key.replace(/\s/g, "");
+  const path = "/" + key;
+  const formatStr = `get
+${path}
+
+host=${host}
+`;
+  const sha1Hex = await sha1HexStr(formatStr);
+  const now = Math.floor(Date.now() / 1000) - 60;
+  const end = now + 900;
+  const signTime = `${now};${end}`;
+  const strToSign = `sha1
+${signTime}
+${sha1Hex}
+`;
   const signKey = await sha1Hmac(signTime, secretKey);
-  const stringToSign = `get\n${pathKey}\n${keyStr}\n`;
-  const signature = await hmacSha1(stringToSign, signKey);
+  const signature = await hmacSha1(strToSign, signKey);
   const q = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
   return `https://${host}/${key}?${q}`;
+}
+
+async function sha1HexStr(data) {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(data));
+  return hex(new Uint8Array(buf));
 }
 
 async function sha1Hmac(data, key) {
