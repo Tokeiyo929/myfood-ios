@@ -100,7 +100,7 @@ export default {
         const offset = (page - 1) * limit;
         await ensureSchema(sql);
         const searchLike = `%${search}%`;
-        const catFilter = category ? ` AND categories::jsonb ?| ARRAY(SELECT name FROM categories WHERE parentcategories = $1)` : "";
+        const catFilter = category ? ` AND categories::jsonb ?| ARRAY(SELECT name FROM categories WHERE parentcategories = $4)` : "";
         const params = [searchLike, searchLike, searchLike];
         if (category) params.push(category);
         const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}`;
