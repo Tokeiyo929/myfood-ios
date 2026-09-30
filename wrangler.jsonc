@@ -1,5 +1,5 @@
 {
-  "name": "myfood-api",
+  "name": "myfood-worker",
   "main": "src/worker.js",
   "compatibility_date": "2026-09-28",
   "compatibility_flags": ["nodejs_compat"],
