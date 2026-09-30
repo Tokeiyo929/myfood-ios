@@ -1,1 +1,0 @@
-This folder contains the built output assets for the worker "myfood-api" generated at 2026-09-30T01:33:23.857Z.
