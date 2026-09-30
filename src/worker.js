@@ -3,7 +3,7 @@ import { neon } from "@neondatabase/serverless";
 
 const CONFIG = {
   pagination: { page_size: 5, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
-  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 900 },
+  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 900, upload_signed_url_expiry: 3600, max_upload_bytes: 10 * 1024 * 1024 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
     excellent: { value: "推荐吃", label: "推荐吃", level: 100, face: "😄" },
@@ -13,14 +13,15 @@ const CONFIG = {
   flavors: ["酸", "甜", "苦", "辣", "咸"],
 };
 
+const PREFERENCE_VALUES = new Set(Object.values(CONFIG.preferences).map(item => item.value));
+
 const json = (v, status = 200) => new Response(JSON.stringify(v), {
   status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
 });
 
 async function cosSignedUrl(env, key) {
   if (!key) return "";
-  const { COS_SECRET_ID: secretId, COS_SECRET_KEY: secretKey, COS_BUCKET: bucket, COS_REGION: region } = env;
-  const host = `${bucket}.cos.${region}.myqcloud.com`;
+  const { secretId, secretKey, host } = cosConfig(env);
   const path = "/" + key;
   const formatStr = `get
 ${path}
@@ -29,13 +30,13 @@ host=${host}
 `;
   const sha1Hex = await sha1HexStr(formatStr);
   const now = Math.floor(Date.now() / 1000) - 60;
-  const end = now + 900;
+  const end = now + CONFIG.image.signed_url_expiry;
   const signTime = `${now};${end}`;
   const strToSign = `sha1
 ${signTime}
 ${sha1Hex}
 `;
-  const signKey = await sha1Hmac(signTime, secretKey);
+  const signKey = await hmacSha1(signTime, secretKey);
   const signature = await hmacSha1(strToSign, signKey);
   const q = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
   return `https://${host}/${key}?${q}`;
@@ -46,12 +47,6 @@ async function sha1HexStr(data) {
   return hex(new Uint8Array(buf));
 }
 
-async function sha1Hmac(data, key) {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
-  return hex(new Uint8Array(sig));
-}
 async function hmacSha1(data, key) {
   const enc = new TextEncoder();
   const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
@@ -60,24 +55,43 @@ async function hmacSha1(data, key) {
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
-async function cosPut(env, key, body, contentType) {
+function cosConfig(env) {
   const { COS_SECRET_ID: secretId, COS_SECRET_KEY: secretKey, COS_BUCKET: bucket, COS_REGION: region } = env;
-  const host = `${bucket}.cos.${region}.myqcloud.com`;
+  if (![secretId, secretKey, bucket, region].every(value => typeof value === "string" && value)) {
+    throw new Error("COS configuration missing");
+  }
+  return { secretId, secretKey, host: `${bucket}.cos.${region}.myqcloud.com` };
+}
+
+async function cosPut(env, key, body, contentType) {
+  const { secretId, secretKey, host } = cosConfig(env);
   const now = Math.floor(Date.now() / 1000);
-  const signTime = `${now - 60};${now + 3600}`;
+  const signTime = `${now - 60};${now + CONFIG.image.upload_signed_url_expiry}`;
   const keyStr = `host=${host}`;
-  const signKey = await sha1Hmac(signTime, secretKey);
+  const signKey = await hmacSha1(signTime, secretKey);
   const stringToSign = `put\n/${key}\n${keyStr}\n`;
   const signature = await hmacSha1(stringToSign, signKey);
   const auth = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
   const url = `https://${host}/${key}`;
-  await fetch(url, { method: "PUT", headers: { Host: host, Authorization: auth, "Content-Type": contentType }, body });
+  const response = await fetch(url, { method: "PUT", headers: { Host: host, Authorization: auth, "Content-Type": contentType }, body });
+  if (!response.ok) throw new Error(`COS upload failed: ${response.status}`);
 }
 
-async function ensureSchema(sql) {
+let schemaPromise;
+
+async function initSchema(sql) {
   await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price NUMERIC(10, 2), categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, reason VARCHAR(500) NOT NULL DEFAULT '', repurchase_count INTEGER NOT NULL DEFAULT 0, image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
+  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
+  await sql`UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id)`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
   await sql`CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL)`;
+}
+
+// ponytail: per-isolate schema init; use deployment migrations when schema changes become frequent.
+function ensureSchema(sql) {
+  if (!schemaPromise) schemaPromise = initSchema(sql).catch(error => { schemaPromise = null; throw error; });
+  return schemaPromise;
 }
 
 export default {
@@ -85,13 +99,13 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    if (path === "/api/config") {
-      return json({ pagination: CONFIG.pagination, image: CONFIG.image, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
-    }
-
-    const sql = neon(env.DATABASE_URL);
-
     try {
+      if (path === "/api/config") {
+        return json({ pagination: CONFIG.pagination, image: CONFIG.image, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
+      }
+      if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
+      const sql = neon(env.DATABASE_URL);
+
       if (path === "/api/foods" && request.method === "GET") {
         const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
         const search = (url.searchParams.get("search") || "").trim();
@@ -140,7 +154,9 @@ export default {
       if (path === "/api/upload" && request.method === "POST") {
         const form = await request.formData();
         const file = form.get("image");
-        if (!file) return json({ error: "no image" }, 400);
+        if (!file || typeof file.arrayBuffer !== "function") return json({ error: "image required" }, 400);
+        if (file.type && !file.type.startsWith("image/")) return json({ error: "image type required" }, 400);
+        if (file.size > CONFIG.image.max_upload_bytes) return json({ error: "image too large" }, 413);
         const buf = await file.arrayBuffer();
         const extMatch = (file.name || "").match(/\.([a-z0-9]+)$/i);
         const ext = extMatch ? "." + extMatch[1].toLowerCase() : ".jpg";
@@ -150,42 +166,60 @@ export default {
       }
       if (path === "/api/ingredients" && request.method === "POST") {
         const body = await request.json();
-        const name = (body.name || "").trim();
+        const name = typeof body?.name === "string" ? body.name.trim() : "";
+        if (!name) return json({ error: "name required" }, 400);
         await ensureSchema(sql);
         const rows = await sql`INSERT INTO ingredients (name) VALUES (${name}) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id, name`;
         return json(rows[0], 201);
       }
       if (path === "/api/foods" && request.method === "POST") {
         const item = await request.json();
-        const clientKey = item.client_key || "";
+        if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
+        if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
+        if (["name", "brand_name", "reason", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key]))) return json({ error: "invalid list field" }, 400);
+        const price = item.price === null || item.price === "" ? null : Number(item.price);
+        if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
+        const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
+        if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        let rows;
-        try {
-          rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, reason, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${item.price}, ${JSON.stringify(item.categories || [])}, ${JSON.stringify(item.ingredients || [])}, ${JSON.stringify(item.flavors || [])}, ${item.preference || ""}, ${item.reason || ""}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
-        } catch (e) {
-          rows = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, reason, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${item.reason || ""}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        let newId = rows[0] ? rows[0].id : null;
+        if (newId === null && clientKey) {
+          const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
+          newId = existing[0] ? existing[0].id : null;
         }
-        const newId = rows[0] ? rows[0].id : null;
         return json({ id: newId });
       }
       if (path.startsWith("/api/foods/") && request.method === "PATCH") {
         const id = Number(path.split("/").pop());
+        if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         const item = await request.json();
+        if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         await ensureSchema(sql);
+        let rows;
         // 支持更新完整字段（产品名/品牌/价格/类别/原料/味道/偏好/理由）
         if (item.fields) {
           // 详情面板保存：更新完整字段
           const f = item.fields;
-          await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${f.price}, categories = ${JSON.stringify(f.categories || [])}, ingredients = ${JSON.stringify(f.ingredients || [])}, flavors = ${JSON.stringify(f.flavors || [])}, preference = ${f.preference || ""}, reason = ${f.reason || ""} WHERE id = ${id}`;
+          if (!f || typeof f !== "object" || Array.isArray(f) || !PREFERENCE_VALUES.has(f.preference)) return json({ error: "invalid fields" }, 400);
+          if (["name", "brand_name", "reason"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
+          if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
+          const price = f.price === null || f.price === "" ? null : Number(f.price);
+          if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
+          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, reason = ${f.reason || ""}, repurchase_count = repurchase_count + CASE WHEN preference <> ${f.preference} AND ${f.preference} = ${CONFIG.preferences.good.value} THEN 1 ELSE 0 END WHERE id = ${id} RETURNING id`;
         } else {
           // 简版更新：只改偏好/理由（保留原有复购计数逻辑）
-          await sql`UPDATE foods SET preference = ${item.preference}, reason = ${item.reason}, repurchase_count = repurchase_count + ${item.preference === CONFIG.preferences.good.value ? 1 : 0} WHERE id = ${id}`;
+          if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
+          rows = await sql`UPDATE foods SET preference = ${item.preference}, reason = ${item.reason || ""}, repurchase_count = repurchase_count + CASE WHEN preference <> ${item.preference} AND ${item.preference} = ${CONFIG.preferences.good.value} THEN 1 ELSE 0 END WHERE id = ${id} RETURNING id`;
         }
+        if (!rows.length) return json({ error: "not found" }, 404);
         return json({ id });
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
-      return json({ error: e ? (e.message || String(e)) : "unknown", stack: (e && e.stack) ? e.stack.split("\n").slice(0, 3).join(" | ") : "" }, 500);
+      console.error(e);
+      return json({ error: "internal server error" }, 500);
     }
   },
 };

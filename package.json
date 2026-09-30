@@ -1,5 +1,5 @@
 {
-  "name": "myfood-api",
+  "name": "myfood-worker",
   "version": "1.0.0",
   "private": true,
   "scripts": {
