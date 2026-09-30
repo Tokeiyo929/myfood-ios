@@ -172,7 +172,15 @@ export default {
         const id = Number(path.split("/").pop());
         const item = await request.json();
         await ensureSchema(sql);
-        await sql`UPDATE foods SET preference = ${item.preference}, reason = ${item.reason}, repurchase_count = repurchase_count + ${item.preference === CONFIG.preferences.good.value ? 1 : 0} WHERE id = ${id}`;
+        // 支持更新完整字段（产品名/品牌/价格/类别/原料/味道/偏好/理由）
+        if (item.fields) {
+          // 详情面板保存：更新完整字段
+          const f = item.fields;
+          await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${f.price}, categories = ${JSON.stringify(f.categories || [])}, ingredients = ${JSON.stringify(f.ingredients || [])}, flavors = ${JSON.stringify(f.flavors || [])}, preference = ${f.preference || ""}, reason = ${f.reason || ""} WHERE id = ${id}`;
+        } else {
+          // 简版更新：只改偏好/理由（保留原有复购计数逻辑）
+          await sql`UPDATE foods SET preference = ${item.preference}, reason = ${item.reason}, repurchase_count = repurchase_count + ${item.preference === CONFIG.preferences.good.value ? 1 : 0} WHERE id = ${id}`;
+        }
         return json({ id });
       }
       return json({ error: "not found" }, 404);
