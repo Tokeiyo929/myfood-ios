@@ -155,6 +155,24 @@ export default {
         })));
         return json({ items, total });
       }
+      if (path.startsWith("/api/foods/") && request.method === "GET") {
+        const id = Number(path.split("/").pop());
+        if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
+        await ensureSchema(sql);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, created_at, repurchase_count, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
+        if (!rows.length) return json({ error: "not found" }, 404);
+        const r = rows[0];
+        return json({
+          ...r,
+          price: r.price === null ? null : Number(r.price),
+          ingredients: JSON.parse(r.ingredients),
+          flavors: JSON.parse(r.flavors),
+          categories: JSON.parse(r.categories),
+          image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
+          image_metadata: JSON.parse(r.image_metadata),
+          comment: (function(){try{return JSON.parse(r.comment);}catch(e){return [];}})(),
+        });
+      }
       if (path === "/api/categories" && request.method === "GET") {
         await ensureSchema(sql);
         const rows = await sql`SELECT id, name, parentcategories FROM categories ORDER BY id`;
