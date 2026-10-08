@@ -3,7 +3,7 @@ import { neon } from "@neondatabase/serverless";
 
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
-  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 900, upload_signed_url_expiry: 3600, max_upload_bytes: 10 * 1024 * 1024 },
+  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 900, upload_signed_url_expiry: 3600, upload_timeout: 30000, max_upload_bytes: 10 * 1024 * 1024 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
     excellent: { value: "推荐吃", label: "推荐吃", level: 100, face: "😄" },
@@ -89,8 +89,30 @@ ${sha1Hex}
   const signature = await hmacSha1(strToSign, signKey);
   const auth = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
   const url = `https://${host}/${key}`;
-  const response = await fetch(url, { method: "PUT", headers: { Authorization: auth, "Content-Type": contentType }, body });
-  if (!response.ok) throw new Error(`COS upload failed: ${response.status}`);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), CONFIG.image.upload_timeout);
+  try {
+    const response = await fetch(url, { method: "PUT", headers: { Authorization: auth, "Content-Type": contentType }, body, signal: controller.signal });
+    if (!response.ok) throw new Error(`COS upload failed: ${response.status}`);
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("COS upload timeout");
+    throw e;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function foodFromRow(env, r) {
+  return {
+    ...r,
+    price: r.price === null ? null : Number(r.price),
+    ingredients: JSON.parse(r.ingredients),
+    flavors: JSON.parse(r.flavors),
+    categories: JSON.parse(r.categories),
+    image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
+    image_metadata: JSON.parse(r.image_metadata),
+    comment: JSON.parse(r.comment),
+  };
 }
 
 let schemaPromise;
@@ -124,8 +146,6 @@ export default {
       }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
-
-
       if (path === "/api/foods" && request.method === "GET") {
         const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
         const search = (url.searchParams.get("search") || "").trim();
@@ -142,17 +162,7 @@ export default {
         const totalRes = await sql.query(`SELECT COUNT(*) AS total ${base}`, params);
         const total = Number(totalRes[0].total);
         const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, created_at, repurchase_count, image_path, image_metadata ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
-        const items = await Promise.all(rows.map(async r => ({
-          ...r,
-          price: r.price === null ? null : Number(r.price),
-          ingredients: JSON.parse(r.ingredients),
-          flavors: JSON.parse(r.flavors),
-          categories: JSON.parse(r.categories),
-          image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
-          image_metadata: JSON.parse(r.image_metadata),
-          comment: (function(){try{return JSON.parse(r.comment);}catch(e){return [];}})(),
-          created_at: r.created_at,
-        })));
+        const items = await Promise.all(rows.map(r => foodFromRow(env, r)));
         return json({ items, total });
       }
       if (path.startsWith("/api/foods/") && request.method === "GET") {
@@ -161,17 +171,7 @@ export default {
         await ensureSchema(sql);
         const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, created_at, repurchase_count, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
         if (!rows.length) return json({ error: "not found" }, 404);
-        const r = rows[0];
-        return json({
-          ...r,
-          price: r.price === null ? null : Number(r.price),
-          ingredients: JSON.parse(r.ingredients),
-          flavors: JSON.parse(r.flavors),
-          categories: JSON.parse(r.categories),
-          image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
-          image_metadata: JSON.parse(r.image_metadata),
-          comment: (function(){try{return JSON.parse(r.comment);}catch(e){return [];}})(),
-        });
+        return json(await foodFromRow(env, rows[0]));
       }
       if (path === "/api/categories" && request.method === "GET") {
         await ensureSchema(sql);
@@ -218,7 +218,7 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (["name", "brand_name", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
-        if (["categories", "ingredients", "flavors", "comment"].some(key => item[key] != null && !Array.isArray(item[key]))) return json({ error: "invalid list field" }, 400);
+        if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
         const price = item.price === null || item.price === "" ? null : Number(item.price);
         if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
@@ -239,22 +239,21 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         await ensureSchema(sql);
         let rows;
-        // 支持更新完整字段（产品名/品牌/价格/类别/原料/味道/偏好/理由）
         if (item.fields) {
-          // 详情面板保存：更新完整字段
           const f = item.fields;
           if (!f || typeof f !== "object" || Array.isArray(f) || !PREFERENCE_VALUES.has(f.preference)) return json({ error: "invalid fields" }, 400);
           if (["name", "brand_name"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
-          if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] != null && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
+          if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(f[key])) || (f.comment != null && !Array.isArray(f.comment))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" ? null : Number(f.price);
           if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
           const repurchase = f.repurchase_count == null ? null : Number(f.repurchase_count);
           if (repurchase !== null && (!Number.isInteger(repurchase) || repurchase < 0)) return json({ error: "invalid repurchase_count" }, 400);
           rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, repurchase_count = COALESCE(${repurchase}, repurchase_count) WHERE id = ${id} RETURNING id`;
         } else if (item.comment !== undefined) {
-          // 仅更新 comment 数组
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
           rows = await sql`UPDATE foods SET comment = ${JSON.stringify(item.comment)} WHERE id = ${id} RETURNING id`;
+        } else {
+          return json({ error: "fields or comment required" }, 400);
         }
         if (!rows.length) return json({ error: "not found" }, 404);
         return json({ id });
@@ -262,7 +261,7 @@ export default {
       return json({ error: "not found" }, 404);
     } catch (e) {
       console.error(e);
-      return json({ error: String(e && e.message || e) }, 500);
+      return json({ error: "internal server error" }, 500);
     }
   },
 };
