@@ -2,7 +2,7 @@
 import { neon } from "@neondatabase/serverless";
 
 const CONFIG = {
-  pagination: { page_size: 5, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
+  pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
   image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 900, upload_signed_url_expiry: 3600, max_upload_bytes: 10 * 1024 * 1024 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
@@ -100,6 +100,7 @@ async function initSchema(sql) {
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()`;
+  await sql`UPDATE foods SET created_at = to_timestamp(image_metadata::jsonb->>'taken_at', 'YYYY:MM:DD HH24:MI:SS') WHERE image_metadata::jsonb ? 'taken_at'`;
   await sql`UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id)`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
@@ -124,6 +125,7 @@ export default {
       }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
+
 
       if (path === "/api/foods" && request.method === "GET") {
         const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
