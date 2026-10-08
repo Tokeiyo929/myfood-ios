@@ -230,7 +230,9 @@ export default {
           if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] != null && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" ? null : Number(f.price);
           if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
-          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, repurchase_count = repurchase_count + CASE WHEN preference <> ${f.preference} AND ${f.preference} = ${CONFIG.preferences.good.value} THEN 1 ELSE 0 END WHERE id = ${id} RETURNING id`;
+          const repurchase = f.repurchase_count == null ? null : Number(f.repurchase_count);
+          if (repurchase !== null && (!Number.isInteger(repurchase) || repurchase < 0)) return json({ error: "invalid repurchase_count" }, 400);
+          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, repurchase_count = COALESCE(${repurchase}, repurchase_count) WHERE id = ${id} RETURNING id`;
         } else if (item.comment !== undefined) {
           // 仅更新 comment 数组
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
