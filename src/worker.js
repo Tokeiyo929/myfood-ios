@@ -100,7 +100,6 @@ async function initSchema(sql) {
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()`;
-  await sql`UPDATE foods SET created_at = to_timestamp(image_metadata::jsonb->>'taken_at', 'YYYY:MM:DD HH24:MI:SS') WHERE image_metadata::jsonb ? 'taken_at'`;
   await sql`UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id)`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
@@ -127,6 +126,7 @@ export default {
       const sql = neon(env.DATABASE_URL);
 
 
+
       if (path === "/api/foods" && request.method === "GET") {
         const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
         const search = (url.searchParams.get("search") || "").trim();
@@ -142,7 +142,7 @@ export default {
         const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND created_at >= date_trunc('day', now())" : ''}`;
         const totalRes = await sql.query(`SELECT COUNT(*) AS total ${base}`, params);
         const total = Number(totalRes[0].total);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, reason, comment, created_at, repurchase_count, image_path, image_metadata ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, created_at, repurchase_count, image_path, image_metadata ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
         const items = await Promise.all(rows.map(async r => ({
           ...r,
           price: r.price === null ? null : Number(r.price),
@@ -200,14 +200,14 @@ export default {
         const item = await request.json();
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
-        if (["name", "brand_name", "reason", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (["name", "brand_name", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors", "comment"].some(key => item[key] != null && !Array.isArray(item[key]))) return json({ error: "invalid list field" }, 400);
         const price = item.price === null || item.price === "" ? null : Number(item.price);
         if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, reason, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${item.reason || ""}, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
@@ -227,11 +227,11 @@ export default {
           // 详情面板保存：更新完整字段
           const f = item.fields;
           if (!f || typeof f !== "object" || Array.isArray(f) || !PREFERENCE_VALUES.has(f.preference)) return json({ error: "invalid fields" }, 400);
-          if (["name", "brand_name", "reason"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
+          if (["name", "brand_name"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
           if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] != null && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" ? null : Number(f.price);
           if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
-          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, reason = ${f.reason || ""}, comment = ${JSON.stringify(f.comment || [])}, repurchase_count = repurchase_count + CASE WHEN preference <> ${f.preference} AND ${f.preference} = ${CONFIG.preferences.good.value} THEN 1 ELSE 0 END WHERE id = ${id} RETURNING id`;
+          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, repurchase_count = repurchase_count + CASE WHEN preference <> ${f.preference} AND ${f.preference} = ${CONFIG.preferences.good.value} THEN 1 ELSE 0 END WHERE id = ${id} RETURNING id`;
         } else if (item.comment !== undefined) {
           // 仅更新 comment 数组
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
