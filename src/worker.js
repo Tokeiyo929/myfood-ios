@@ -151,7 +151,8 @@ export default {
         const foods = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos FROM foods`;
         const totalN = Number(foods[0].n);
         const photosN = Number(foods[0].photos);
-        return json({ foods: totalN, photos: photosN });
+        const start = await sql`SELECT MIN(created_at) AS start_date FROM foods`;
+        return json({ foods: totalN, photos: photosN, start_date: (start[0].start_date || null) });
       }
       if (path === "/api/migrate-regions") {
         await ensureSchema(sql);
