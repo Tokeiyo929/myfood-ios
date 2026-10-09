@@ -4,6 +4,7 @@ import { neon } from "@neondatabase/serverless";
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
   image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 30000, max_upload_bytes: 10 * 1024 * 1024 },
+  monitor: { host: "monitor.tencentcloudapi.com", service: "monitor", region: "ap-guangzhou", version: "2018-07-24", namespace: "QCE/COS", metric: "InternetTraffic", period: 86400, window: 86400, timeout: 10000 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
     excellent: { value: "推荐吃", label: "推荐吃", level: 100, face: "😄" },
@@ -68,20 +69,6 @@ function cosConfig(env) {
   }
   return { secretId, secretKey, host: `${bucket}.cos.${region}.myqcloud.com` };
 }
-async function hmacSha256(data, key) {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
-  return hex(new Uint8Array(sig));
-}
-
-async function hmacSha1Bytes(data, keyStr) {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(keyStr), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
-  return new Uint8Array(sig);
-}
-
 async function hmacSha256Raw(data, keyBytes) {
   const enc = new TextEncoder();
   const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -90,10 +77,8 @@ async function hmacSha256Raw(data, keyBytes) {
 }
 
 async function qcloudGetMonitor(env, body) {
-  const { secretId, secretKey } = { secretId: env.COS_SECRET_ID, secretKey: env.COS_SECRET_KEY };
-  const host = "monitor.tencentcloudapi.com";
-  const service = "monitor";
-  const region = "ap-guangzhou";
+  const { secretId, secretKey } = cosConfig(env);
+  const { host, service, region, version, timeout } = CONFIG.monitor;
   const timestamp = Math.floor(Date.now() / 1000);
   const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
   const payload = JSON.stringify(body);
@@ -121,20 +106,18 @@ ${hc}`;
   const sigB = await hmacSha256Raw(stringToSign, kg);
   const signature = hex(sigB);
   const authorization = `TC3-HMAC-SHA256 Credential=${secretId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-  const response = await fetch(`https://${host}`, { method: "POST", headers: { "Content-Type": "application/json; charset=utf-8", Host: host, "X-TC-Action": "GetMonitorData", "X-TC-Version": "2018-07-24", "X-TC-Timestamp": String(timestamp), "X-TC-Region": region, "X-TC-Service": service, Authorization: authorization }, body: payload });
-  return await response.json();
-}
-
-function b64(bytes) {
-  let bin = "";
-  bytes.forEach(b => { bin += String.fromCharCode(b); });
-  return btoa(bin);
-}
-
-function base64(bytes) {
-  let bin = "";
-  bytes.forEach(b => { bin += String.fromCharCode(b); });
-  return btoa(bin);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(`https://${host}`, { method: "POST", headers: { "Content-Type": "application/json; charset=utf-8", Host: host, "X-TC-Action": "GetMonitorData", "X-TC-Version": version, "X-TC-Timestamp": String(timestamp), "X-TC-Region": region, "X-TC-Service": service, Authorization: authorization }, body: payload, signal: controller.signal });
+    if (!response.ok) throw new Error(`Tencent monitor failed: ${response.status}`);
+    return await response.json();
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("Tencent monitor timeout");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function sha256HexStr(data) {
@@ -221,25 +204,24 @@ export default {
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/stats") {
         await ensureSchema(sql);
-        const foods = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos FROM foods`;
-        const totalN = Number(foods[0].n);
-        const photosN = Number(foods[0].photos);
-        const start = await sql`SELECT MIN(created_at) AS start_date FROM foods`;
-                let storage = null, traffic = null, monitorError = null;
+        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, MIN(created_at) AS start_date FROM foods`;
+        const totalN = Number(stats[0].n);
+        const photosN = Number(stats[0].photos);
+        let traffic = null, monitorError = null;
         try {
-          // appid defined once
           const now = Math.floor(Date.now() / 1000);
-          const begin = now - 86400;
+          const begin = now - CONFIG.monitor.window;
           const fmt = (t) => { const d = new Date(t * 1000).toISOString(); return d.replace("T", " ").slice(0, 19); };
           const appid = env.COS_BUCKET.split("-").slice(-1)[0];
           const dims = [{ Name: "appid", Value: appid }, { Name: "bucket", Value: env.COS_BUCKET }];
-          const tfBody = { Namespace: "QCE/COS", MetricName: "InternetTraffic", Period: 86400, StartTime: fmt(begin), EndTime: fmt(now), Instances: [{ Dimensions: dims }] };
+          const tfBody = { Namespace: CONFIG.monitor.namespace, MetricName: CONFIG.monitor.metric, Period: CONFIG.monitor.period, StartTime: fmt(begin), EndTime: fmt(now), Instances: [{ Dimensions: dims }] };
           const tfRes = await qcloudGetMonitor(env, tfBody);
-          if (tfRes && tfRes.Response && Array.isArray(tfRes.Response.DataPoints)) { traffic = tfRes.Response.DataPoints; monitorError = null; } else if (tfRes && tfRes.Response && tfRes.Response.Error) { monitorError = tfRes.Response.Error.Code + ":" + tfRes.Response.Error.Message; }
-          // storage: no monitor metric; keep null
-          storage = null;
+          const response = tfRes?.Response;
+          if (Array.isArray(response?.DataPoints)) traffic = response.DataPoints;
+          else if (response?.Error) monitorError = `${response.Error.Code}:${response.Error.Message}`;
+          else monitorError = "invalid monitor response";
         } catch (monErr) { monitorError = (monErr && monErr.message) || String(monErr); }
-        return json({ foods: totalN, photos: photosN, start_date: (start[0].start_date || null), storage, traffic, monitor_error: monitorError });
+        return json({ foods: totalN, photos: photosN, start_date: stats[0].start_date || null, storage: null, traffic, monitor_error: monitorError });
       }
       if (path === "/api/migrate-regions") {
         await ensureSchema(sql);
