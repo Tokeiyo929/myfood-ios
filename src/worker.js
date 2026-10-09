@@ -68,6 +68,48 @@ function cosConfig(env) {
   }
   return { secretId, secretKey, host: `${bucket}.cos.${region}.myqcloud.com` };
 }
+async function hmacSha256(data, key) {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
+  return hex(new Uint8Array(sig));
+}
+
+async function hmacSha1Bytes(data, keyStr) {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(keyStr), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
+  return new Uint8Array(sig);
+}
+
+async function qcloudGetMonitor(env, params) {
+  const { secretId, secretKey } = { secretId: env.COS_SECRET_ID, secretKey: env.COS_SECRET_KEY };
+  const full = Object.assign({}, params, { SecretId: secretId, Nonce: Math.floor(Math.random() * 100000), Timestamp: Math.floor(Date.now() / 1000), SignatureMethod: "HmacSHA1" });
+  const sorted = Object.keys(full).slice().sort();
+  const srcStr = sorted.map(k => k + "=" + full[k]).join("&");
+  const sigBytes = await hmacSha1Bytes(srcStr, secretKey);
+  const signature = b64(sigBytes);
+  const url = "https://monitor.api.qcloud.com/v2/index.php?" + sorted.map(k => k + "=" + encodeURIComponent(full[k])).join("&") + "&Signature=" + encodeURIComponent(signature);
+  const response = await fetch(url, { method: "GET" });
+  return await response.json();
+}
+
+function b64(bytes) {
+  let bin = "";
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin);
+}
+
+function base64(bytes) {
+  let bin = "";
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return btoa(bin);
+}
+
+async function sha256HexStr(data) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  return hex(new Uint8Array(buf));
+}
 
 async function cosPut(env, key, body, contentType) {
   const { secretId, secretKey, host } = cosConfig(env);
@@ -152,7 +194,24 @@ export default {
         const totalN = Number(foods[0].n);
         const photosN = Number(foods[0].photos);
         const start = await sql`SELECT MIN(created_at) AS start_date FROM foods`;
-        return json({ foods: totalN, photos: photosN, start_date: (start[0].start_date || null) });
+                let storage = null, traffic = null, monitorError = null;
+        try {
+          const appid = env.COS_BUCKET.split("-").slice(-1)[0];
+          const now = Math.floor(Date.now() / 1000);
+          const begin = now - 86400;
+          const startIso = new Date(begin * 1000).toISOString();
+          const endIso = new Date(now * 1000).toISOString();
+          const fmt = (iso) => iso.replace("T", " ").slice(0, 19);
+          const appid = env.COS_BUCKET.split("-").slice(-1)[0];
+          const dims = { "dimensions.0.name": "appid", "dimensions.0.value": appid, "dimensions.1.name": "bucket", "dimensions.1.value": env.COS_BUCKET };
+          const stParams = Object.assign({}, { Action: "GetMonitorData", Namespace: "qce/cos", metricName: "storage", startTime: fmt(startIso), endTime: fmt(endIso), period: 3600 }, dims);
+          const stRes = await qcloudGetMonitor(env, stParams);
+          if (stRes) { if (stRes.code === 0 && stRes.dataPoints) { storage = stRes.dataPoints; } else if (stRes.code !== 0) { monitorError = String(stRes.message || stRes.code); } }
+          const tfParams = Object.assign({}, { Action: "GetMonitorData", Namespace: "qce/cos", metricName: "internet_traffic", startTime: fmt(startIso), endTime: fmt(endIso), period: 86400 }, dims);
+          const tfRes = await qcloudGetMonitor(env, tfParams);
+          if (tfRes && tfRes.code === 0 && tfRes.dataPoints) { traffic = tfRes.dataPoints; }
+        } catch (monErr) { monitorError = (monErr && monErr.message) || String(monErr); }
+        return json({ foods: totalN, photos: photosN, start_date: (start[0].start_date || null), storage, traffic, monitor_error: monitorError });
       }
       if (path === "/api/migrate-regions") {
         await ensureSchema(sql);
