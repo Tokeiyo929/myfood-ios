@@ -146,6 +146,21 @@ export default {
       }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
+      if (path === "/api/migrate-regions") {
+        await ensureSchema(sql);
+        const map = {"四川菜":"四川省","山东菜":"山东省","浙江菜":"浙江省","江苏菜":"江苏省","广东菜":"广东省","福建菜":"福建省","安徽菜":"安徽省","湖南菜":"湖南省","湖北菜":"湖北省","江西菜":"江西省","山西菜":"山西省","河南菜":"河南省","西北菜":"陕西省","东北菜":"辽宁省","北京菜&天津菜":"北京市","云南菜&贵州菜":"云南省"};
+        let updated = 0;
+        for (const key of Object.keys(map)) {
+          const r = await sql`UPDATE categories SET parentcategories = ${map[key]} WHERE parentcategories = ${key} RETURNING id`;
+          updated += r.length;
+        }
+        const special = {"兰州拉面":"甘肃省","狗不理包子":"天津市","十八街麻花":"天津市","耳朵眼炸糕":"天津市","酸汤鱼":"贵州省","丝娃娃":"贵州省","雷家豆腐圆子":"贵州省","花江狗肉":"贵州省"};
+        for (const key of Object.keys(special)) {
+          const r = await sql`UPDATE categories SET parentcategories = ${special[key]} WHERE name = ${key} RETURNING id`;
+          updated += r.length;
+        }
+        return json({ updated });
+      }
       if (path === "/api/foods" && request.method === "GET") {
         const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
         const search = (url.searchParams.get("search") || "").trim();
