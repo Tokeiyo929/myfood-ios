@@ -21,6 +21,68 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
+function parseJpegExif(buf) {
+  try {
+    const dv = new DataView(buf);
+    let off = 0; const attr = new Uint8Array(buf);
+    if (attr[0] !== 0xFF || attr[1] !== 0xD8) return {};
+    off = 2;
+    while (off + 4 < buf.byteLength) {
+      if (attr[off] !== 0xFF) { off++; continue; }
+      const marker = attr[off + 1];
+      if (marker === 0xDA || marker === 0xD9) break;
+      const len = dv.getUint16(off + 2);
+      if (marker === 0xE1) {
+        if (attr[off + 4] === 0x45 && attr[off + 5] === 0x78 && attr[off + 6] === 0x69 && attr[off + 7] === 0x66) {
+          return parseTiff(dv, off + 10, buf.byteLength);
+        }
+      }
+      off += 2 + len;
+    }
+  } catch (e) {}
+  return {};
+}
+function parseTiff(dv, base, end) {
+  try {
+    const little = dv.getUint16(base) === 0x4949;
+    const ifd0 = dv.getUint32(base + 4, little);
+    let ptr = base + ifd0;
+    let exifPtr = null;
+    const count = dv.getUint16(ptr, little);
+    for (let i = 0; i < count; i++) {
+      const entry = ptr + 2 + i * 12;
+      const tag = dv.getUint16(entry, little);
+      const type = dv.getUint16(entry + 2, little);
+      if (tag === 0x8769) exifPtr = dv.getUint32(entry + 8, little);
+      if (tag === 0x9003 && type === 2) {
+        const cnt = dv.getUint32(entry + 4, little);
+        const strOff = dv.getUint32(entry + 8, little);
+        const s = base + strOff;
+        let str = "";
+        for (let k = 0; k < cnt - 1; k++) str += String.fromCharCode(dv.getUint8(s + k));
+        return { taken_at: str };
+      }
+    }
+    if (exifPtr) {
+      const exp = base + exifPtr;
+      const ec = dv.getUint16(exp, little);
+      for (let i = 0; i < ec; i++) {
+        const e = exp + 2 + i * 12;
+        const tag = dv.getUint16(e, little);
+        const type = dv.getUint16(e + 2, little);
+        if (tag === 0x9003 && type === 2) {
+          const cnt = dv.getUint32(e + 4, little);
+          const strOff = dv.getUint32(e + 8, little);
+          const s = base + strOff;
+          let str = "";
+          for (let k = 0; k < cnt - 1; k++) str += String.fromCharCode(dv.getUint8(s + k));
+          return { taken_at: str };
+        }
+      }
+    }
+  } catch (e) {}
+  return {};
+}
 const json = (v, status = 200) => new Response(JSON.stringify(v), {
   status,
   headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS },
@@ -295,7 +357,7 @@ export default {
         const ext = extMatch ? "." + extMatch[1].toLowerCase() : ".jpg";
         const key = "myfood/" + crypto.randomUUID() + ext;
         await cosPut(env, key, buf, file.type || "image/jpeg");
-        return json({ path: key, metadata: {} });
+        return json({ path: key, metadata: parseJpegExif(buf) });
       }
       if (path === "/api/ingredients" && request.method === "POST") {
         const body = await request.json();
