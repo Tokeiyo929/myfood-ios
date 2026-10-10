@@ -76,12 +76,34 @@ function parseTiff(dv, base, end) {
           const s = base + strOff;
           let str = "";
           for (let k = 0; k < cnt - 1; k++) str += String.fromCharCode(dv.getUint8(s + k));
-          return { taken_at: str };
+          return { taken_at: str, gps: calcGps(dv, base, gpsPtr, little) };
         }
       }
     }
+    if (gpsPtr) return { gps: calcGps(dv, base, gpsPtr, little) };
   } catch (e) {}
   return {};
+}
+function calcGps(dv, base, gpsPtr, little) {
+  try {
+    const gp = base + gpsPtr;
+    const gc = dv.getUint16(gp, little);
+    let lat = null, lng = null, latRef = null, lngRef = null;
+    for (let i = 0; i < gc; i++) {
+      const e = gp + 2 + i * 12;
+      const tag = dv.getUint16(e, little);
+      const cnt = dv.getUint32(e + 4, little);
+      const s = base + dv.getUint32(e + 8, little);
+      if (tag === 2) { latRef = String.fromCharCode(dv.getUint8(s)); }
+      if (tag === 4) { lngRef = String.fromCharCode(dv.getUint8(s)); }
+      if (tag === 1) { lat = dv.getUint32(s, little) / dv.getUint32(s + 4, little) + dv.getUint32(s + 8, little) / 60 / dv.getUint32(s + 12, little) + dv.getUint32(s + 16, little) / 3600 / dv.getUint32(s + 20, little); }
+      if (tag === 3) { lng = dv.getUint32(s, little) / dv.getUint32(s + 4, little) + dv.getUint32(s + 8, little) / 60 / dv.getUint32(s + 12, little) + dv.getUint32(s + 16, little) / 3600 / dv.getUint32(s + 20, little); }
+    }
+    if (lat == null || lng == null) return null;
+    if (latRef === "S") lat = -lat;
+    if (lngRef === "W") lng = -lng;
+    return { latitude: lat, longitude: lng };
+  } catch (e) { return null; }
 }
 const json = (v, status = 200) => new Response(JSON.stringify(v), {
   status,
