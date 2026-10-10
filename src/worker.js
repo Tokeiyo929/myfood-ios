@@ -27,7 +27,8 @@ function parseJpegExif(buf) {
     let off = 0; const attr = new Uint8Array(buf);
     if (attr[0] !== 0xFF || attr[1] !== 0xD8) return {};
     off = 2;
-    while (off + 4 < buf.byteLength) {
+    let guard = 0;
+    while (off + 4 < buf.byteLength && guard++ < 64) {
       if (attr[off] !== 0xFF) { off++; continue; }
       const marker = attr[off + 1];
       if (marker === 0xDA || marker === 0xD9) break;
@@ -47,8 +48,8 @@ function parseTiff(dv, base, end) {
     const little = dv.getUint16(base) === 0x4949;
     const ifd0 = dv.getUint32(base + 4, little);
     let ptr = base + ifd0;
-    let exifPtr = null;
-    const count = dv.getUint16(ptr, little);
+    let exifPtr = null, gpsPtr = null;
+    const count = Math.min(dv.getUint16(ptr, little), 64);
     for (let i = 0; i < count; i++) {
       const entry = ptr + 2 + i * 12;
       const tag = dv.getUint16(entry, little);
@@ -87,7 +88,7 @@ function parseTiff(dv, base, end) {
 function calcGps(dv, base, gpsPtr, little) {
   try {
     const gp = base + gpsPtr;
-    const gc = dv.getUint16(gp, little);
+    const gc = Math.min(dv.getUint16(gp, little), 32);
     let lat = null, lng = null, latRef = null, lngRef = null;
     for (let i = 0; i < gc; i++) {
       const e = gp + 2 + i * 12;
@@ -96,8 +97,8 @@ function calcGps(dv, base, gpsPtr, little) {
       const s = base + dv.getUint32(e + 8, little);
       if (tag === 2) { latRef = String.fromCharCode(dv.getUint8(s)); }
       if (tag === 4) { lngRef = String.fromCharCode(dv.getUint8(s)); }
-      if (tag === 1) { lat = dv.getUint32(s, little) / dv.getUint32(s + 4, little) + dv.getUint32(s + 8, little) / 60 / dv.getUint32(s + 12, little) + dv.getUint32(s + 16, little) / 3600 / dv.getUint32(s + 20, little); }
-      if (tag === 3) { lng = dv.getUint32(s, little) / dv.getUint32(s + 4, little) + dv.getUint32(s + 8, little) / 60 / dv.getUint32(s + 12, little) + dv.getUint32(s + 16, little) / 3600 / dv.getUint32(s + 20, little); }
+      if (tag === 1) { lat = dv.getUint32(s, little) / Math.max(1, dv.getUint32(s + 4, little)) + dv.getUint32(s + 8, little) / 60 / Math.max(1, dv.getUint32(s + 12, little)) + dv.getUint32(s + 16, little) / 3600 / Math.max(1, dv.getUint32(s + 20, little)); }
+      if (tag === 3) { lng = dv.getUint32(s, little) / Math.max(1, dv.getUint32(s + 4, little)) + dv.getUint32(s + 8, little) / 60 / Math.max(1, dv.getUint32(s + 12, little)) + dv.getUint32(s + 16, little) / 3600 / Math.max(1, dv.getUint32(s + 20, little)); }
     }
     if (lat == null || lng == null) return null;
     if (latRef === "S") lat = -lat;
