@@ -350,6 +350,14 @@ export default {
         if (!rows.length) return json({ error: "not found" }, 404);
         return json({ id });
       }
+      if (path.startsWith("/api/foods/") && request.method === "DELETE") {
+        const id = Number(path.split("/").pop());
+        if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
+        await ensureSchema(sql);
+        const rows = await sql`DELETE FROM foods WHERE id = ${id} RETURNING id`;
+        if (!rows.length) return json({ error: "not found" }, 404);
+        return json({ id });
+      }
       return json({ error: "not found" }, 404);
     } catch (e) {
       console.error(e);
