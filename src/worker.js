@@ -3,7 +3,7 @@ import { neon } from "@neondatabase/serverless";
 
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
-  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 30000, max_upload_bytes: 10 * 1024 * 1024 },
+  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, max_upload_bytes: 20 * 1024 * 1024 },
   monitor: { host: "monitor.tencentcloudapi.com", service: "monitor", region: "ap-guangzhou", version: "2018-07-24", namespace: "QCE/COS", metric: "InternetTraffic", period: 86400, window: 86400, timeout: 10000 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
