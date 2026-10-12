@@ -21,14 +21,34 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
+function calcGps(dv, base, gpsPtr, little) {
+  try {
+    const gp = base + gpsPtr;
+    const gc = Math.min(dv.getUint16(gp, little), 32);
+    let lat = null, lng = null, latRef = null, lngRef = null;
+    for (let i = 0; i < gc; i++) {
+      const en = gp + 2 + i * 12;
+      const tag = dv.getUint16(en, little);
+      const s = base + dv.getUint32(en + 8, little);
+      const rat = function (idx) { const p = s + idx * 8; const num = dv.getUint32(p, little); const den = dv.getUint32(p + 4, little); return den ? num / den : 0; };
+      if (tag === 1) { latRef = String.fromCharCode(dv.getUint8(s)); }
+      else if (tag === 3) { lngRef = String.fromCharCode(dv.getUint8(s)); }
+      else if (tag === 2) { lat = rat(0) + rat(1) / 60 + rat(2) / 3600; }
+      else if (tag === 4) { lng = rat(0) + rat(1) / 60 + rat(2) / 3600; }
+    }
+    if (lat == null || lng == null) return null;
+    if (latRef === "S") lat = -lat;
+    if (lngRef === "W") lng = -lng;
+    return { latitude: lat, longitude: lng };
+  } catch (e) { return null; }
+}
 function parseJpegExif(buf) {
   try {
     const dv = new DataView(buf);
     let off = 0; const attr = new Uint8Array(buf);
     if (attr[0] !== 0xFF || attr[1] !== 0xD8) return {};
     off = 2;
-    let guard = 0;
-    while (off + 4 < buf.byteLength && guard++ < 64) {
+    while (off + 4 < buf.byteLength) {
       if (attr[off] !== 0xFF) { off++; continue; }
       const marker = attr[off + 1];
       if (marker === 0xDA || marker === 0xD9) break;
@@ -49,19 +69,20 @@ function parseTiff(dv, base, end) {
     const ifd0 = dv.getUint32(base + 4, little);
     let ptr = base + ifd0;
     let exifPtr = null, gpsPtr = null;
-    const count = Math.min(dv.getUint16(ptr, little), 64);
+    const count = dv.getUint16(ptr, little);
     for (let i = 0; i < count; i++) {
       const entry = ptr + 2 + i * 12;
       const tag = dv.getUint16(entry, little);
       const type = dv.getUint16(entry + 2, little);
       if (tag === 0x8769) exifPtr = dv.getUint32(entry + 8, little);
+      if (tag === 0x8825) gpsPtr = dv.getUint32(entry + 8, little);
       if (tag === 0x9003 && type === 2) {
         const cnt = dv.getUint32(entry + 4, little);
         const strOff = dv.getUint32(entry + 8, little);
         const s = base + strOff;
         let str = "";
         for (let k = 0; k < cnt - 1; k++) str += String.fromCharCode(dv.getUint8(s + k));
-        return { taken_at: str };
+        return { taken_at: str, gps: calcGps(dv, base, gpsPtr, little) };
       }
     }
     if (exifPtr) {
@@ -81,36 +102,47 @@ function parseTiff(dv, base, end) {
         }
       }
     }
-    if (gpsPtr) return { gps: calcGps(dv, base, gpsPtr, little) };
   } catch (e) {}
   return {};
 }
-function calcGps(dv, base, gpsPtr, little) {
-  try {
-    const gp = base + gpsPtr;
-    const gc = Math.min(dv.getUint16(gp, little), 32);
-    let lat = null, lng = null, latRef = null, lngRef = null;
-    for (let i = 0; i < gc; i++) {
-      const e = gp + 2 + i * 12;
-      const tag = dv.getUint16(e, little);
-      const cnt = dv.getUint32(e + 4, little);
-      const s = base + dv.getUint32(e + 8, little);
-      const rat = function (idx) {
-        const p = s + idx * 8;
-        const num = dv.getUint32(p, little);
-        const den = dv.getUint32(p + 4, little);
-        return den ? num / den : 0;
-      };
-      if (tag === 1) { latRef = String.fromCharCode(dv.getUint8(s)); }
-      else if (tag === 3) { lngRef = String.fromCharCode(dv.getUint8(s)); }
-      else if (tag === 2) { lat = rat(0) + rat(1) / 60 + rat(2) / 3600; }
-      else if (tag === 4) { lng = rat(0) + rat(1) / 60 + rat(2) / 3600; }
-    }
-    if (lat == null || lng == null) return null;
-    if (latRef === "S") lat = -lat;
-    if (lngRef === "W") lng = -lng;
-    return { latitude: lat, longitude: lng };
-  } catch (e) { return null; }
+const json = (v, status = 200) => new Response(JSON.stringify(v), {
+  status,
+  headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS },
+});
+
+async function cosSignedUrl(env, key) {
+  if (!key) return "";
+  const { secretId, secretKey, host } = cosConfig(env);
+  const path = "/" + key;
+  const formatStr = `get
+${path}
+
+host=${host}
+`;
+  const sha1Hex = await sha1HexStr(formatStr);
+  const now = Math.floor(Date.now() / 1000) - 60;
+  const end = now + CONFIG.image.signed_url_expiry;
+  const signTime = `${now};${end}`;
+  const strToSign = `sha1
+${signTime}
+${sha1Hex}
+`;
+  const signKey = await hmacSha1(signTime, secretKey);
+  const signature = await hmacSha1(strToSign, signKey);
+  const q = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
+  return `https://${host}/${key}?${q}`;
+}
+
+async function sha1HexStr(data) {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(data));
+  return hex(new Uint8Array(buf));
+}
+
+async function hmacSha1(data, key) {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
+  return hex(new Uint8Array(sig));
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
