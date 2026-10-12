@@ -95,55 +95,22 @@ function calcGps(dv, base, gpsPtr, little) {
       const tag = dv.getUint16(e, little);
       const cnt = dv.getUint32(e + 4, little);
       const s = base + dv.getUint32(e + 8, little);
+      const rat = function (idx) {
+        const p = s + idx * 8;
+        const num = dv.getUint32(p, little);
+        const den = dv.getUint32(p + 4, little);
+        return den ? num / den : 0;
+      };
       if (tag === 2) { latRef = String.fromCharCode(dv.getUint8(s)); }
-      if (tag === 4) { lngRef = String.fromCharCode(dv.getUint8(s)); }
-      if (tag === 1) { lat = dv.getUint32(s, little) / Math.max(1, dv.getUint32(s + 4, little)) + dv.getUint32(s + 8, little) / 60 / Math.max(1, dv.getUint32(s + 12, little)) + dv.getUint32(s + 16, little) / 3600 / Math.max(1, dv.getUint32(s + 20, little)); }
-      if (tag === 3) { lng = dv.getUint32(s, little) / Math.max(1, dv.getUint32(s + 4, little)) + dv.getUint32(s + 8, little) / 60 / Math.max(1, dv.getUint32(s + 12, little)) + dv.getUint32(s + 16, little) / 3600 / Math.max(1, dv.getUint32(s + 20, little)); }
+      else if (tag === 4) { lngRef = String.fromCharCode(dv.getUint8(s)); }
+      else if (tag === 1) { lat = rat(0) + rat(1) / 60 + rat(2) / 3600; }
+      else if (tag === 3) { lng = rat(0) + rat(1) / 60 + rat(2) / 3600; }
     }
     if (lat == null || lng == null) return null;
     if (latRef === "S") lat = -lat;
     if (lngRef === "W") lng = -lng;
     return { latitude: lat, longitude: lng };
   } catch (e) { return null; }
-}
-const json = (v, status = 200) => new Response(JSON.stringify(v), {
-  status,
-  headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS },
-});
-
-async function cosSignedUrl(env, key) {
-  if (!key) return "";
-  const { secretId, secretKey, host } = cosConfig(env);
-  const path = "/" + key;
-  const formatStr = `get
-${path}
-
-host=${host}
-`;
-  const sha1Hex = await sha1HexStr(formatStr);
-  const now = Math.floor(Date.now() / 1000) - 60;
-  const end = now + CONFIG.image.signed_url_expiry;
-  const signTime = `${now};${end}`;
-  const strToSign = `sha1
-${signTime}
-${sha1Hex}
-`;
-  const signKey = await hmacSha1(signTime, secretKey);
-  const signature = await hmacSha1(strToSign, signKey);
-  const q = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
-  return `https://${host}/${key}?${q}`;
-}
-
-async function sha1HexStr(data) {
-  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(data));
-  return hex(new Uint8Array(buf));
-}
-
-async function hmacSha1(data, key) {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
-  return hex(new Uint8Array(sig));
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
