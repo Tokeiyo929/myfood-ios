@@ -101,10 +101,10 @@ function calcGps(dv, base, gpsPtr, little) {
         const den = dv.getUint32(p + 4, little);
         return den ? num / den : 0;
       };
-      if (tag === 2) { latRef = String.fromCharCode(dv.getUint8(s)); }
-      else if (tag === 4) { lngRef = String.fromCharCode(dv.getUint8(s)); }
-      else if (tag === 1) { lat = rat(0) + rat(1) / 60 + rat(2) / 3600; }
-      else if (tag === 3) { lng = rat(0) + rat(1) / 60 + rat(2) / 3600; }
+      if (tag === 1) { latRef = String.fromCharCode(dv.getUint8(s)); }
+      else if (tag === 3) { lngRef = String.fromCharCode(dv.getUint8(s)); }
+      else if (tag === 2) { lat = rat(0) + rat(1) / 60 + rat(2) / 3600; }
+      else if (tag === 4) { lng = rat(0) + rat(1) / 60 + rat(2) / 3600; }
     }
     if (lat == null || lng == null) return null;
     if (latRef === "S") lat = -lat;
