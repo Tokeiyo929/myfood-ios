@@ -29,7 +29,9 @@ function calcGps(dv, base, gpsPtr, little) {
     for (let i = 0; i < gc; i++) {
       const en = gp + 2 + i * 12;
       const tag = dv.getUint16(en, little);
-      const s = base + dv.getUint32(en + 8, little);
+      const type = dv.getUint16(en + 2, little);
+      const cnt = dv.getUint32(en + 4, little);
+      const s = (type === 2) ? (en + 8) : (base + dv.getUint32(en + 8, little));
       const rat = function (idx) { const p = s + idx * 8; const num = dv.getUint32(p, little); const den = dv.getUint32(p + 4, little); return den ? num / den : 0; };
       if (tag === 1) { latRef = String.fromCharCode(dv.getUint8(s)); }
       else if (tag === 3) { lngRef = String.fromCharCode(dv.getUint8(s)); }
@@ -44,77 +46,22 @@ function calcGps(dv, base, gpsPtr, little) {
 }
 function parseHeicExif(buf) {
   try {
-    const dv = new DataView(buf);
-    let off = 0;
-    let metaOff = -1;
-    while (off + 8 <= buf.byteLength) {
-      const size = dv.getUint32(off);
-      const type = String.fromCharCode(dv.getUint8(off+4), dv.getUint8(off+5), dv.getUint8(off+6), dv.getUint8(off+7));
-      if (type === "meta") { metaOff = off; break; }
-      if (size < 8 || off + size > buf.byteLength) break;
-      off += size;
+    const a = new Uint8Array(buf);
+    const littleMode = { val: true };
+    // 搜索 Exif\x00\x00 后跟 II/MM 的 TIFF 头
+    for (let i = 0; i < a.length - 16; i++) {
+      if (a[i] === 0x45 && a[i+1] === 0x78 && a[i+2] === 0x69 && a[i+3] === 0x66 && a[i+4] === 0x00 && a[i+5] === 0x00 && ((a[i+6] === 0x49 && a[i+7] === 0x49) || (a[i+6] === 0x4d && a[i+7] === 0x4d))) { return parseTiff(new DataView(buf), i + 6); }
     }
-    if (metaOff === -1) return {};
-    const metaStart = metaOff + 4;
-    const metaSize = dv.getUint32(metaOff) || (buf.byteLength - metaOff);
-    const metaEnd = metaOff + metaSize;
-    let exifId = null; let iloc = null; let exifOff = null; let exifLen = null;
-    let p = metaStart + 4; // meta fullbox(version+flags)
-    while (p + 8 <= metaEnd) {
-      const size = dv.getUint32(p);
-      const type = String.fromCharCode(dv.getUint8(p+4), dv.getUint8(p+5), dv.getUint8(p+6), dv.getUint8(p+7));
-      if (size === 1) { const sz = Number(dv.getUint32(p+8)) || (p+16); p = p + sz; continue; }
-      if (size < 8) break;
-      if (type === "iinf") {
-        const iin = p + 8;
-        const entryCount = dv.getUint16(iin);
-        let q = iin + 2;
-        for (let k = 0; k < entryCount && q + 8 <= metaEnd; k++) {
-          const isz = dv.getUint32(q); const itype = String.fromCharCode(dv.getUint8(q+4), dv.getUint8(q+5), dv.getUint8(q+6), dv.getUint8(q+7));
-          if (itype === "infe" && !exifId) {
-            const idOff = q + 8 + 4; // version+flags already? infe: fullbox(4)+item_ID(2)+protection(2)+item_type(4) -> item_type at q+? }
-            const itemTypePos = q + 8 + 4 + 4;
-            const it = String.fromCharCode(dv.getUint8(itemTypePos), dv.getUint8(itemTypePos+1), dv.getUint8(itemTypePos+2), dv.getUint8(itemTypePos+3));
-            if (it === "Exif") { exifId = dv.getUint16(q + 8 + 4); }
-          }
-          q += (isz || 12);
-        }
-      } else if (type === "iloc") {
-        const ver = dv.getUint8(p+4);
-        const il = p + 8;
-        const sizeLen = (ver < 2) ? 4 : 4, baseOffLen = (ver < 2) ? 4 : 8, idxLen = (ver < 2) ? 2 : 4;
-        const offsetLen = dv.getUint8(il); const so = (offsetLen >> 4) + 4;
-        const itemCount = (ver < 2) ? dv.getUint16(il+1) : dv.getUint32(il + 4);
-        let q = il + 1 + (ver < 2 ? 2 : 4);
-        for (let k = 0; k < itemCount; k++) {
-          const id = (ver < 2) ? dv.getUint16(q) : dv.getUint32(q);
-          q += (ver < 2 ? 2 : 4);
-          const dc = dv.getUint16(q); q += 2;
-          q += 1; // reserved
-          for (let c = 0; c < dc; c++) {
-            const eo = (so === 4) ? dv.getUint32(q) : 0; q += (so === 4 ? 0 : so);
-            q += 4;
-            if (id === exifId) { exifOff = eo; exifLen = dv.getUint32(q - 4); }
-          }
-        }
-        iloc = true;
-      }
-      const next = p + size;
-      if (next <= p) break;
-      p = next;
-    }
-    if (exifOff == null) return {};
-    const dataOff = exifOff;
-    if (dataOff + 4 > buf.byteLength) return {};
-    return parseTiff(dv, dataOff);
-  } catch (e) { return {}; }
+  } catch (e) {}
+  return {};
 }
 function parseMeta(buf) {
   try {
     const b = new Uint8Array(buf);
     if (buf.byteLength >= 8) {
       const t = String.fromCharCode(b[4], b[5], b[6], b[7]);
-      if (t === "heic" || t === "heix" || t === "avif" || t === "mif1") return parseHeicExif(buf);
+      const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+      if (brand === "heic" || brand === "heix" || brand === "hevc" || brand === "mif1" || brand === "avif") return parseHeicExif(buf);
     }
     return parseJpegExif(buf);
   } catch (e) { return {}; }
