@@ -15,6 +15,7 @@ const CONFIG = {
 };
 
 const PREFERENCE_VALUES = new Set(Object.values(CONFIG.preferences).map(item => item.value));
+const EXIF_LIMITS = { ifdEntries: 64, gpsEntries: 32, asciiLength: 256 };
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
@@ -23,20 +24,38 @@ const CORS_HEADERS = {
 
 function calcGps(dv, base, gpsPtr, little) {
   try {
-    const gp = base + gpsPtr;
-    const gc = Math.min(dv.getUint16(gp, little), 32);
+    const gp = gpsPtr;
+    if (gp < base || gp + 2 > dv.byteLength) return null;
+    const gc = Math.min(dv.getUint16(gp, little), EXIF_LIMITS.gpsEntries, Math.floor((dv.byteLength - gp - 2) / 12));
     let lat = null, lng = null, latRef = null, lngRef = null;
     for (let i = 0; i < gc; i++) {
       const en = gp + 2 + i * 12;
       const tag = dv.getUint16(en, little);
       const type = dv.getUint16(en + 2, little);
       const cnt = dv.getUint32(en + 4, little);
-      const s = (type === 2) ? (en + 8) : (base + dv.getUint32(en + 8, little));
-      const rat = function (idx) { const p = s + idx * 8; const num = dv.getUint32(p, little); const den = dv.getUint32(p + 4, little); return den ? num / den : 0; };
-      if (tag === 1) { latRef = String.fromCharCode(dv.getUint8(s)); }
-      else if (tag === 3) { lngRef = String.fromCharCode(dv.getUint8(s)); }
-      else if (tag === 2) { lat = rat(0) + rat(1) / 60 + rat(2) / 3600; }
-      else if (tag === 4) { lng = rat(0) + rat(1) / 60 + rat(2) / 3600; }
+      if (cnt < 1) continue;
+      if ((tag === 1 || tag === 3) && type === 2) {
+        if (cnt > 4 || en + 9 > dv.byteLength) continue;
+        const s = en + 8;
+        const ref = String.fromCharCode(dv.getUint8(s));
+        if (tag === 1) latRef = ref;
+        else lngRef = ref;
+        continue;
+      }
+      if ((tag !== 2 && tag !== 4) || type !== 5 || cnt < 3) continue;
+      const s = base + dv.getUint32(en + 8, little);
+      if (s < base || s + cnt * 8 > dv.byteLength) continue;
+      const rat = function (idx) {
+        const p = s + idx * 8;
+        if (p < base || p + 8 > dv.byteLength) return null;
+        const den = dv.getUint32(p + 4, little);
+        return den ? dv.getUint32(p, little) / den : null;
+      };
+      const degrees = rat(0), minutes = rat(1), seconds = rat(2);
+      if (degrees == null || minutes == null || seconds == null) continue;
+      const value = degrees + minutes / 60 + seconds / 3600;
+      if (tag === 2) lat = value;
+      else lng = value;
     }
     if (lat == null || lng == null) return null;
     if (latRef === "S") lat = -lat;
@@ -47,9 +66,8 @@ function calcGps(dv, base, gpsPtr, little) {
 function parseHeicExif(buf) {
   try {
     const a = new Uint8Array(buf);
-    const littleMode = { val: true };
     // 搜索 Exif\x00\x00 后跟 II/MM 的 TIFF 头
-    for (let i = 0; i < a.length - 16; i++) {
+    for (let i = 0; i + 14 <= a.length; i++) {
       if (a[i] === 0x45 && a[i+1] === 0x78 && a[i+2] === 0x69 && a[i+3] === 0x66 && a[i+4] === 0x00 && a[i+5] === 0x00 && ((a[i+6] === 0x49 && a[i+7] === 0x49) || (a[i+6] === 0x4d && a[i+7] === 0x4d))) { return parseTiff(new DataView(buf), i + 6); }
     }
   } catch (e) {}
@@ -58,8 +76,7 @@ function parseHeicExif(buf) {
 function parseMeta(buf) {
   try {
     const b = new Uint8Array(buf);
-    if (buf.byteLength >= 8) {
-      const t = String.fromCharCode(b[4], b[5], b[6], b[7]);
+    if (buf.byteLength >= 12 && String.fromCharCode(b[4], b[5], b[6], b[7]) === "ftyp") {
       const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
       if (brand === "heic" || brand === "heix" || brand === "hevc" || brand === "mif1" || brand === "avif") return parseHeicExif(buf);
     }
@@ -77,6 +94,7 @@ function parseJpegExif(buf) {
       const marker = attr[off + 1];
       if (marker === 0xDA || marker === 0xD9) break;
       const len = dv.getUint16(off + 2);
+      if (len < 2 || off + 2 + len > buf.byteLength) return {};
       if (marker === 0xE1) {
         if (attr[off + 4] === 0x45 && attr[off + 5] === 0x78 && attr[off + 6] === 0x69 && attr[off + 7] === 0x66) {
           return parseTiff(dv, off + 10, buf.byteLength);
@@ -87,45 +105,45 @@ function parseJpegExif(buf) {
   } catch (e) {}
   return {};
 }
-function parseTiff(dv, base, end) {
+function readAscii(dv, entry, base, little) {
+  const count = dv.getUint32(entry + 4, little);
+  if (!count || count > EXIF_LIMITS.asciiLength) return "";
+  const offset = count <= 4 ? entry + 8 : base + dv.getUint32(entry + 8, little);
+  if (offset < base || offset + count > dv.byteLength) return "";
+  let value = "";
+  for (let i = 0; i < count - 1; i++) value += String.fromCharCode(dv.getUint8(offset + i));
+  return value;
+}
+
+function readIfd(dv, base, ptr, little) {
+  if (ptr < base || ptr + 2 > dv.byteLength) return {};
+  const count = Math.min(dv.getUint16(ptr, little), EXIF_LIMITS.ifdEntries, Math.floor((dv.byteLength - ptr - 2) / 12));
+  let exifPtr = null, gpsPtr = null, takenAt = "";
+  for (let i = 0; i < count; i++) {
+    const entry = ptr + 2 + i * 12;
+    const tag = dv.getUint16(entry, little);
+    const type = dv.getUint16(entry + 2, little);
+    if (tag === 0x8769 && type === 4) exifPtr = base + dv.getUint32(entry + 8, little);
+    if (tag === 0x8825 && type === 4) gpsPtr = base + dv.getUint32(entry + 8, little);
+    if (tag === 0x9003 && type === 2 && !takenAt) takenAt = readAscii(dv, entry, base, little);
+  }
+  return { exifPtr, gpsPtr, takenAt };
+}
+
+function parseTiff(dv, base) {
   try {
+    if (base < 0 || base + 8 > dv.byteLength) return {};
     const little = dv.getUint16(base) === 0x4949;
+    if (!little && dv.getUint16(base) !== 0x4D4D) return {};
     const ifd0 = dv.getUint32(base + 4, little);
-    let ptr = base + ifd0;
-    let exifPtr = null, gpsPtr = null;
-    const count = dv.getUint16(ptr, little);
-    for (let i = 0; i < count; i++) {
-      const entry = ptr + 2 + i * 12;
-      const tag = dv.getUint16(entry, little);
-      const type = dv.getUint16(entry + 2, little);
-      if (tag === 0x8769) exifPtr = dv.getUint32(entry + 8, little);
-      if (tag === 0x8825) gpsPtr = dv.getUint32(entry + 8, little);
-      if (tag === 0x9003 && type === 2) {
-        const cnt = dv.getUint32(entry + 4, little);
-        const strOff = dv.getUint32(entry + 8, little);
-        const s = base + strOff;
-        let str = "";
-        for (let k = 0; k < cnt - 1; k++) str += String.fromCharCode(dv.getUint8(s + k));
-        return { taken_at: str, gps: calcGps(dv, base, gpsPtr, little) };
-      }
-    }
-    if (exifPtr) {
-      const exp = base + exifPtr;
-      const ec = dv.getUint16(exp, little);
-      for (let i = 0; i < ec; i++) {
-        const e = exp + 2 + i * 12;
-        const tag = dv.getUint16(e, little);
-        const type = dv.getUint16(e + 2, little);
-        if (tag === 0x9003 && type === 2) {
-          const cnt = dv.getUint32(e + 4, little);
-          const strOff = dv.getUint32(e + 8, little);
-          const s = base + strOff;
-          let str = "";
-          for (let k = 0; k < cnt - 1; k++) str += String.fromCharCode(dv.getUint8(s + k));
-          return { taken_at: str, gps: calcGps(dv, base, gpsPtr, little) };
-        }
-      }
-    }
+    const root = readIfd(dv, base, base + ifd0, little);
+    const exif = root.exifPtr ? readIfd(dv, base, root.exifPtr, little) : {};
+    const takenAt = root.takenAt || exif.takenAt;
+    const gps = root.gpsPtr ? calcGps(dv, base, root.gpsPtr, little) : null;
+    const result = {};
+    if (takenAt) result.taken_at = takenAt;
+    if (gps) Object.assign(result, gps);
+    return result;
   } catch (e) {}
   return {};
 }
@@ -304,6 +322,12 @@ export default {
     const path = url.pathname;
 
     try {
+      if (path === "/h5pick" && request.method === "GET") {
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>选择照片</title><style>body{font-family:sans-serif;padding:20px}.btn{display:block;width:90%;margin:10px auto;padding:14px;background:#66508f;color:#fff;text-align:center;border-radius:8px;font-size:16px}#info{margin-top:14px;font-size:13px;color:#555;white-space:pre-wrap}</style></head><body><input type="file" id="f" accept="image/*" style="display:none"><div class="btn" onclick="document.getElementById("f").click()">选择照片</div><img id="img" style="max-width:100%;margin-top:10px;display:none"><div id="info"></div><script>document.getElementById("f").addEventListener("change",async function(e){var f=e.target.files[0];if(!f)return;document.getElementById("info").textContent="上传中...";var fd=new FormData();fd.append("image",f);try{var r=await fetch("/api/upload",{method:"POST",body:fd});var res=await r.json();var info=res.path;var m=res.metadata||{};document.getElementById("info").textContent="taken_at: "+(m.taken_at||"-")+"
+经纬: "+(m.latitude?m.latitude+","+m.longitude:"-")+"
+path: "+res.path;document.getElementById("img").style.display="block";document.getElementById("img").src="https://"+location.host+"/"+res.path;if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.exif){window.webkit.messageHandlers.exif.postMessage(JSON.stringify({path:res.path,metadata:m}));}else if(window.channelUrl){try{window.channelUrl=window.channelUrl;}catch(e){}}setTimeout(function(){if(window.weixinJSBridge&&window.weixinJSBridge.postMessage){window.weixinJSBridge.postMessage({exif:JSON.stringify({path:res.path,metadata:m})});window.weixinJSBridge.invoke("postMessage",{data:JSON.stringify({path:res.path,metadata:m})});}},500);}catch(err){document.getElementById("info").textContent="失败:"+err;}});</script></body></html>`;
+        return new Response(html, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
+      }
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
       if (path === "/api/config") {
         return json({ pagination: CONFIG.pagination, image: CONFIG.image, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
@@ -403,7 +427,7 @@ export default {
         const ext = extMatch ? "." + extMatch[1].toLowerCase() : ".jpg";
         const key = "myfood/" + crypto.randomUUID() + ext;
         await cosPut(env, key, buf, file.type || "image/jpeg");
-        return json({ path: key, metadata: parseMeta(buf) });
+        return json({ path: key, metadata: Object.assign(parseMeta(buf)), _dbg: { a0: new Uint8Array(buf)[0], a8: new Uint8Array(buf)[8], a9:new Uint8Array(buf)[9], a10: new Uint8Array(buf)[10], a11: new Uint8Array(buf)[11], size: buf.byteLength } });
       }
       if (path === "/api/ingredients" && request.method === "POST") {
         const body = await request.json();
