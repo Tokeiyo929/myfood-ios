@@ -293,17 +293,22 @@ async function foodFromRow(env, r) {
     categories: JSON.parse(r.categories),
     image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
     image_metadata: JSON.parse(r.image_metadata),
+    modify_at: JSON.parse(r.modify_at || "[]"),
     comment: JSON.parse(r.comment),
+    repurchase: (JSON.parse(r.modify_at || "[]")).length,
   };
 }
 
 let schemaPromise;
 
 async function initSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price NUMERIC(10, 2), categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, repurchase_count INTEGER NOT NULL DEFAULT 0, image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
+  await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price NUMERIC(10, 2), categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now()`;
+  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]'`;
+  await sql`UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]' AND created_at IS NOT NULL`;
+  await sql`ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count`;
   await sql`UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id)`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
@@ -382,10 +387,10 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
         const catFilter = category ? ` AND categories::jsonb ?| ARRAY(SELECT name FROM categories WHERE parentcategories = $4)` : "";
         const params = [searchLike, searchLike, searchLike];
         if (category) params.push(category);
-        const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND created_at >= date_trunc('day', now())" : ''}`;
+        const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) = to_char(now(), 'YYYY-MM-DD')" : ''}`;
         const totalRes = await sql.query(`SELECT COUNT(*) AS total ${base}`, params);
         const total = Number(totalRes[0].total);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, created_at, repurchase_count, image_path, image_metadata ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, modify_at, image_path, image_metadata ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
         const items = await Promise.all(rows.map(r => foodFromRow(env, r)));
         return json({ items, total });
       }
@@ -393,7 +398,7 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
         const id = Number(path.split("/").pop());
         if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         await ensureSchema(sql);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, created_at, repurchase_count, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, modify_at, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0]));
       }
@@ -470,12 +475,10 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
           if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(f[key])) || (f.comment != null && !Array.isArray(f.comment))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" ? null : Number(f.price);
           if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
-          const repurchase = f.repurchase_count == null ? null : Number(f.repurchase_count);
-          if (repurchase !== null && (!Number.isInteger(repurchase) || repurchase < 0)) return json({ error: "invalid repurchase_count" }, 400);
-          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, repurchase_count = COALESCE(${repurchase}, repurchase_count) WHERE id = ${id} RETURNING id`;
+          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = ${id} RETURNING id`;
         } else if (item.comment !== undefined) {
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
-          rows = await sql`UPDATE foods SET comment = ${JSON.stringify(item.comment)} WHERE id = ${id} RETURNING id`;
+          rows = await sql`UPDATE foods SET comment = ${JSON.stringify(item.comment)}, modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = ${id} RETURNING id`;
         } else {
           return json({ error: "fields or comment required" }, 400);
         }

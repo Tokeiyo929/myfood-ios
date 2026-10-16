@@ -1,1 +1,0 @@
-import io;c=io.open(r'D:/GitHub/MyFood/myfood-worker/src/worker.js',encoding='utf-8').read();import sys;sys.stdout.write(c.encode('unicode_escape').decode())
