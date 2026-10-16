@@ -306,7 +306,7 @@ async function initSchema(sql) {
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]'`;
-  await sql`UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]' AND created_at IS NOT NULL`;
+  await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'created_at') THEN UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]'; END IF; END $$;`;
   await sql`ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count`;
   await sql`ALTER TABLE foods DROP COLUMN IF EXISTS created_at`;
   await sql`UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id)`;
