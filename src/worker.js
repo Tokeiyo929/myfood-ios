@@ -336,7 +336,7 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/stats") {
         await ensureSchema(sql);
-        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, MIN(created_at) AS start_date FROM foods`;
+        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, '2026-09-29' AS start_date FROM foods`;
         const totalN = Number(stats[0].n);
         const photosN = Number(stats[0].photos);
         let traffic = null, monitorError = null;
