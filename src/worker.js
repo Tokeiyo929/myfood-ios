@@ -285,6 +285,7 @@ ${sha1Hex}
 }
 
 async function foodFromRow(env, r) {
+  const modifyAt = JSON.parse(r.modify_at || "[]");
   return {
     ...r,
     price: r.price === null ? null : Number(r.price),
@@ -293,9 +294,9 @@ async function foodFromRow(env, r) {
     categories: JSON.parse(r.categories),
     image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
     image_metadata: JSON.parse(r.image_metadata),
-    modify_at: JSON.parse(r.modify_at || "[]"),
+    modify_at: modifyAt,
     comment: JSON.parse(r.comment),
-    repurchase: (JSON.parse(r.modify_at || "[]")).length,
+    repurchase: modifyAt.length,
   };
 }
 
@@ -328,9 +329,7 @@ export default {
 
     try {
       if (path === "/h5pick" && request.method === "GET") {
-        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>选择照片</title><style>body{font-family:sans-serif;padding:20px}.btn{display:block;width:90%;margin:10px auto;padding:14px;background:#66508f;color:#fff;text-align:center;border-radius:8px;font-size:16px}#info{margin-top:14px;font-size:13px;color:#555;white-space:pre-wrap}</style></head><body><input type="file" id="f" accept="image/*" style="display:none"><div class="btn" onclick="document.getElementById("f").click()">选择照片</div><img id="img" style="max-width:100%;margin-top:10px;display:none"><div id="info"></div><script>document.getElementById("f").addEventListener("change",async function(e){var f=e.target.files[0];if(!f)return;document.getElementById("info").textContent="上传中...";var fd=new FormData();fd.append("image",f);try{var r=await fetch("/api/upload",{method:"POST",body:fd});var res=await r.json();var info=res.path;var m=res.metadata||{};document.getElementById("info").textContent="taken_at: "+(m.taken_at||"-")+"
-经纬: "+(m.latitude?m.latitude+","+m.longitude:"-")+"
-path: "+res.path;document.getElementById("img").style.display="block";document.getElementById("img").src="https://"+location.host+"/"+res.path;if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.exif){window.webkit.messageHandlers.exif.postMessage(JSON.stringify({path:res.path,metadata:m}));}else if(window.channelUrl){try{window.channelUrl=window.channelUrl;}catch(e){}}setTimeout(function(){if(window.weixinJSBridge&&window.weixinJSBridge.postMessage){window.weixinJSBridge.postMessage({exif:JSON.stringify({path:res.path,metadata:m})});window.weixinJSBridge.invoke("postMessage",{data:JSON.stringify({path:res.path,metadata:m})});}},500);}catch(err){document.getElementById("info").textContent="失败:"+err;}});</script></body></html>`;
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>选择照片</title><style>body{font-family:sans-serif;padding:20px}.btn{display:block;width:90%;margin:10px auto;padding:14px;background:#66508f;color:#fff;text-align:center;border-radius:8px;font-size:16px}#info{margin-top:14px;font-size:13px;color:#555;white-space:pre-wrap}</style></head><body><input type="file" id="f" accept="image/*" style="display:none"><div class="btn" onclick="document.getElementById('f').click()">选择照片</div><img id="img" style="max-width:100%;margin-top:10px;display:none"><div id="info"></div><script>document.getElementById("f").addEventListener("change",async function(e){var f=e.target.files[0];if(!f)return;document.getElementById("info").textContent="上传中...";var fd=new FormData();fd.append("image",f);try{var r=await fetch("/api/upload",{method:"POST",body:fd});var res=await r.json();var m=res.metadata||{};document.getElementById("info").textContent="taken_at: "+(m.taken_at||"-")+"\\n经纬: "+(m.latitude?m.latitude+","+m.longitude:"-")+"\\npath: "+res.path;document.getElementById("img").style.display="block";document.getElementById("img").src="https://"+location.host+"/"+res.path;if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.exif){window.webkit.messageHandlers.exif.postMessage(JSON.stringify({path:res.path,metadata:m}));}setTimeout(function(){if(window.weixinJSBridge&&window.weixinJSBridge.postMessage){window.weixinJSBridge.postMessage({exif:JSON.stringify({path:res.path,metadata:m})});window.weixinJSBridge.invoke("postMessage",{data:JSON.stringify({path:res.path,metadata:m})});}},500);}catch(err){document.getElementById("info").textContent="失败:"+err;}});</script></body></html>`;
         return new Response(html, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" } });
       }
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -341,7 +340,7 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/stats") {
         await ensureSchema(sql);
-        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, '2026-09-29' AS start_date FROM foods`;
+        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;
         const totalN = Number(stats[0].n);
         const photosN = Number(stats[0].photos);
         let traffic = null, monitorError = null;
@@ -432,7 +431,7 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
         const ext = extMatch ? "." + extMatch[1].toLowerCase() : ".jpg";
         const key = "myfood/" + crypto.randomUUID() + ext;
         await cosPut(env, key, buf, file.type || "image/jpeg");
-        return json({ path: key, metadata: Object.assign(parseMeta(buf)), _dbg: { a0: new Uint8Array(buf)[0], a8: new Uint8Array(buf)[8], a9:new Uint8Array(buf)[9], a10: new Uint8Array(buf)[10], a11: new Uint8Array(buf)[11], size: buf.byteLength } });
+        return json({ path: key, metadata: parseMeta(buf) });
       }
       if (path === "/api/ingredients" && request.method === "POST") {
         const body = await request.json();
@@ -453,7 +452,7 @@ path: "+res.path;document.getElementById("img").style.display="block";document.g
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
