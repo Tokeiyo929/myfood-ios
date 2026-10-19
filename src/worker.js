@@ -296,7 +296,7 @@ async function foodFromRow(env, r) {
     image_metadata: JSON.parse(r.image_metadata),
     modify_at: modifyAt,
     comment: JSON.parse(r.comment),
-    repurchase: modifyAt.length,
+    repurchase: Math.max(0, modifyAt.length - 1),
   };
 }
 
