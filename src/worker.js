@@ -467,30 +467,33 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         await ensureSchema(sql);
         let rows;
-        if (item.fields) {
+        if (item.fields !== undefined) {
           const f = item.fields;
-          if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference != null && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
-          if (["name", "brand_name"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
-          if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] != null && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
-          const price = f.price === null || f.price === "" || f.price === undefined ? null : Number(f.price);
-          if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
-          const colVals = [
-          ["name", f.name],
-          ["brand_name", f.brand_name],
-          ["price", price],
-          ["categories", f.categories !== undefined ? JSON.stringify(f.categories) : undefined],
-          ["ingredients", f.ingredients !== undefined ? JSON.stringify(f.ingredients) : undefined],
-          ["flavors", f.flavors !== undefined ? JSON.stringify(f.flavors) : undefined],
-          ["preference", f.preference],
-          ["comment", f.comment !== undefined ? JSON.stringify(f.comment) : undefined],
-          ["image_path", f.image_path],
-          ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
-        ].filter(cv => cv[1] !== undefined);
-        const today = new Date().toISOString().slice(0, 10);
-        const assignments = colVals.map((cv, idx) => cv[0] + " = $" + (idx + 2)).join(", ");
-        const modIdx = colVals.length + 2;
-        const queryText = "UPDATE foods SET " + assignments + ", modify_at = (SELECT CASE WHEN modify_at::jsonb ? $" + modIdx + " THEN modify_at ELSE (modify_at::jsonb || to_jsonb($" + modIdx + "))::text END) WHERE id = $1 RETURNING id";
-        rows = await sql.query(queryText, [id, ...colVals.map(cv => cv[1]), today]);
+          if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference !== undefined && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
+          if (["name", "brand_name", "image_path"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
+          if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] !== undefined && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
+          if (f.image_metadata !== undefined && (!f.image_metadata || typeof f.image_metadata !== "object" || Array.isArray(f.image_metadata))) return json({ error: "invalid image metadata" }, 400);
+          let price;
+          if (f.price !== undefined) {
+            price = f.price === null || f.price === "" ? null : Number(f.price);
+            if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
+          }
+          const columnValues = [
+            ["name", f.name],
+            ["brand_name", f.brand_name],
+            ["price", price],
+            ["categories", f.categories !== undefined ? JSON.stringify(f.categories) : undefined],
+            ["ingredients", f.ingredients !== undefined ? JSON.stringify(f.ingredients) : undefined],
+            ["flavors", f.flavors !== undefined ? JSON.stringify(f.flavors) : undefined],
+            ["preference", f.preference],
+            ["comment", f.comment !== undefined ? JSON.stringify(f.comment) : undefined],
+            ["image_path", f.image_path],
+            ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
+          ].filter(column => column[1] !== undefined);
+          if (!columnValues.length) return json({ error: "fields required" }, 400);
+          const assignments = columnValues.map((column, index) => column[0] + " = $" + (index + 2)).join(", ");
+          const queryText = "UPDATE foods SET " + assignments + ", modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = $1 RETURNING id";
+          rows = await sql.query(queryText, [id, ...columnValues.map(column => column[1])]);
         } else if (item.comment !== undefined) {
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
           rows = await sql`UPDATE foods SET comment = ${JSON.stringify(item.comment)}, modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = ${id} RETURNING id`;
@@ -510,8 +513,8 @@ export default {
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
-      console.error("[api-error]", e && e.message, e && e.stack);
-      return json({ error: "internal server error", detail: String(e && e.message) }, 500);
+      console.error(e);
+      return json({ error: "internal server error" }, 500);
     }
   },
 };
