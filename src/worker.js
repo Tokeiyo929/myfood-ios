@@ -469,7 +469,7 @@ export default {
         let rows;
         if (item.fields) {
           const f = item.fields;
-          if (!f || typeof f !== "object" || Array.isArray(f) || !PREFERENCE_VALUES.has(f.preference)) return json({ error: "invalid fields" }, 400);
+          if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference != null && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
           if (["name", "brand_name"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
           if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(f[key])) || (f.comment != null && !Array.isArray(f.comment))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" ? null : Number(f.price);
