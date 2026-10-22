@@ -474,7 +474,23 @@ export default {
           if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] != null && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" || f.price === undefined ? null : Number(f.price);
           if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
-          rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = ${id} RETURNING id`;
+          const colVals = [
+          ["name", f.name],
+          ["brand_name", f.brand_name],
+          ["price", price],
+          ["categories", f.categories !== undefined ? JSON.stringify(f.categories) : undefined],
+          ["ingredients", f.ingredients !== undefined ? JSON.stringify(f.ingredients) : undefined],
+          ["flavors", f.flavors !== undefined ? JSON.stringify(f.flavors) : undefined],
+          ["preference", f.preference],
+          ["comment", f.comment !== undefined ? JSON.stringify(f.comment) : undefined],
+          ["image_path", f.image_path],
+          ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
+        ].filter(cv => cv[1] !== undefined);
+        const today = new Date().toISOString().slice(0, 10);
+        const assignments = colVals.map((cv, idx) => cv[0] + " = $" + (idx + 2)).join(", ");
+        const modIdx = colVals.length + 2;
+        const queryText = "UPDATE foods SET " + assignments + ", modify_at = (SELECT CASE WHEN modify_at::jsonb ? $" + modIdx + " THEN modify_at ELSE (modify_at::jsonb || to_jsonb($" + modIdx + "))::text END) WHERE id = $1 RETURNING id";
+        rows = await sql.query(queryText, [id, ...colVals.map(cv => cv[1]), today]);
         } else if (item.comment !== undefined) {
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
           rows = await sql`UPDATE foods SET comment = ${JSON.stringify(item.comment)}, modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = ${id} RETURNING id`;
@@ -494,8 +510,8 @@ export default {
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
-      console.error(e);
-      return json({ error: "internal server error" }, 500);
+      console.error("[api-error]", e && e.message, e && e.stack);
+      return json({ error: "internal server error", detail: String(e && e.message) }, 500);
     }
   },
 };
