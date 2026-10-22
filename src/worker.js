@@ -471,7 +471,7 @@ export default {
           const f = item.fields;
           if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference != null && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
           if (["name", "brand_name"].some(key => f[key] != null && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
-          if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(f[key])) || (f.comment != null && !Array.isArray(f.comment))) return json({ error: "invalid list field" }, 400);
+          if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] != null && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
           const price = f.price === null || f.price === "" ? null : Number(f.price);
           if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
           rows = await sql`UPDATE foods SET name = ${f.name || ""}, brand_name = ${f.brand_name || ""}, price = ${price}, categories = ${JSON.stringify(f.categories)}, ingredients = ${JSON.stringify(f.ingredients)}, flavors = ${JSON.stringify(f.flavors)}, preference = ${f.preference}, comment = ${JSON.stringify(f.comment || [])}, modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = ${id} RETURNING id`;
