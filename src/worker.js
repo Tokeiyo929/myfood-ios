@@ -288,7 +288,7 @@ async function foodFromRow(env, r) {
   const modifyAt = JSON.parse(r.modify_at || "[]");
   return {
     ...r,
-    price: r.price === null ? null : Number(r.price),
+    price: r.price === null ? null : Array.isArray(r.price) ? [Number(r.price[0]), r.price.length > 1 && r.price[1] !== null ? Number(r.price[1]) : null] : [Number(r.price), null],
     ingredients: JSON.parse(r.ingredients),
     flavors: JSON.parse(r.flavors),
     categories: JSON.parse(r.categories),
@@ -303,10 +303,11 @@ async function foodFromRow(env, r) {
 let schemaPromise;
 
 async function initSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price NUMERIC(10, 2), categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
+  await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS worth_it VARCHAR(4) NOT NULL DEFAULT ''`;
+  await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'price' AND data_type = 'numeric') THEN ALTER TABLE foods ALTER COLUMN price DROP DEFAULT; ALTER TABLE foods ALTER COLUMN price TYPE JSONB USING CASE WHEN price IS NULL THEN NULL ELSE jsonb_build_array(price) END; END IF; END $$`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]'`;
   await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'created_at') THEN UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]'; END IF; END $$;`;
   await sql`ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count`;
@@ -448,12 +449,18 @@ export default {
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (["name", "brand_name", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
-        const price = item.price === null || item.price === "" ? null : Number(item.price);
-        if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
+        let price = null;
+        if (item.price !== null && item.price !== "") {
+          const p = Array.isArray(item.price) ? item.price : [item.price];
+          const orig = p.length ? Number(p[0]) : NaN;
+          const disc = p.length > 1 && p[1] !== null && p[1] !== "" ? Number(p[1]) : null;
+          if (!Number.isFinite(orig) || orig < 0 || (disc !== null && (!Number.isFinite(disc) || disc < 0))) return json({ error: "invalid price" }, 400);
+          price = JSON.stringify([orig, disc]);
+        }
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${item.worth_it === true ? 'yes' : item.worth_it === false ? 'no' : ''}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price === null ? null : price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${item.worth_it === true ? 'yes' : item.worth_it === false ? 'no' : ''}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
@@ -477,8 +484,14 @@ export default {
           if (f.worth_it !== undefined && f.worth_it !== null && typeof f.worth_it !== "boolean") return json({ error: "invalid worth_it" }, 400);
           let price;
           if (f.price !== undefined) {
-            price = f.price === null || f.price === "" ? null : Number(f.price);
-            if (price !== null && (!Number.isFinite(price) || price < 0)) return json({ error: "invalid price" }, 400);
+            if (f.price === null || f.price === "") price = null;
+            else {
+              const p = Array.isArray(f.price) ? f.price : [f.price];
+              const orig = p.length ? Number(p[0]) : NaN;
+              const disc = p.length > 1 && p[1] !== null && p[1] !== "" ? Number(p[1]) : null;
+              if (!Number.isFinite(orig) || orig < 0 || (disc !== null && (!Number.isFinite(disc) || disc < 0))) return json({ error: "invalid price" }, 400);
+              price = JSON.stringify([orig, disc]);
+            }
           }
           const columnValues = [
             ["name", f.name],
