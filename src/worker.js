@@ -306,6 +306,7 @@ async function initSchema(sql) {
   await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price NUMERIC(10, 2), categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
+  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS worth_it VARCHAR(4) NOT NULL DEFAULT ''`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]'`;
   await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'created_at') THEN UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]'; END IF; END $$;`;
   await sql`ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count`;
@@ -397,7 +398,7 @@ export default {
         const id = Number(path.split("/").pop());
         if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         await ensureSchema(sql);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, comment, modify_at, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0]));
       }
@@ -452,7 +453,7 @@ export default {
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${item.worth_it === true ? 'yes' : item.worth_it === false ? 'no' : ''}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
@@ -473,6 +474,7 @@ export default {
           if (["name", "brand_name", "image_path"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
           if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] !== undefined && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
           if (f.image_metadata !== undefined && (!f.image_metadata || typeof f.image_metadata !== "object" || Array.isArray(f.image_metadata))) return json({ error: "invalid image metadata" }, 400);
+          if (f.worth_it !== undefined && f.worth_it !== null && typeof f.worth_it !== "boolean") return json({ error: "invalid worth_it" }, 400);
           let price;
           if (f.price !== undefined) {
             price = f.price === null || f.price === "" ? null : Number(f.price);
@@ -487,6 +489,7 @@ export default {
             ["flavors", f.flavors !== undefined ? JSON.stringify(f.flavors) : undefined],
             ["preference", f.preference],
             ["comment", f.comment !== undefined ? JSON.stringify(f.comment) : undefined],
+            ["worth_it", f.worth_it !== undefined ? (f.worth_it === null ? "" : f.worth_it ? "yes" : "no") : undefined],
             ["image_path", f.image_path],
             ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
           ].filter(column => column[1] !== undefined);
