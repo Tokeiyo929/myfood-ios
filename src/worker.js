@@ -517,7 +517,7 @@ export default {
       return json({ error: "not found" }, 404);
     } catch (e) {
       console.error(e);
-      return json({ error: "internal server error" }, 500);
+      return json({ error: "internal server error", detail: String(e && e.message || e) }, 500);
     }
   },
 };
