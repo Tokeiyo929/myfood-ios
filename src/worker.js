@@ -188,6 +188,46 @@ async function hmacSha1(data, key) {
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
+let cosCountCache = null;
+async function cosListQuery(env, marker) {
+  const { secretId, secretKey, host } = cosConfig(env);
+  const path = "/";
+  const formatStr = `get\n${path}\n\nhost=${host}\n`;
+  const sha1Hex = await sha1HexStr(formatStr);
+  const now = Math.floor(Date.now() / 1000) - 60;
+  const end = now + 600;
+  const signTime = `${now};${end}`;
+  const strToSign = `sha1\n${signTime}\n${sha1Hex}\n`;
+  const signKey = await hmacSha1(signTime, secretKey);
+  const signature = await hmacSha1(strToSign, signKey);
+  const params = new URLSearchParams({ "max-keys": "1000", "q-sign-algorithm": "sha1", "q-ak": secretId, "q-sign-time": signTime, "q-key-time": signTime, "q-header-list": "host", "q-url-param-list": "", "q-signature": signature });
+  if (marker) params.set("marker", marker);
+  return params.toString();
+}
+async function cosObjectCount(env) {
+  const now = Date.now();
+  if (cosCountCache && now - cosCountCache.ts < 600000) return cosCountCache.n;
+  const { host } = cosConfig(env);
+  let marker = "", n = 0;
+  for (let i = 0; i < 100; i++) {
+    const q = await cosListQuery(env, marker);
+    const url = new URL(`https://${host}/?${q}`);
+    url.searchParams.set("max-keys", "1000");
+    if (marker) url.searchParams.set("marker", marker);
+    const res = await fetch(url.toString(), { headers: { "User-Agent": "myfood-worker" } });
+    if (!res.ok) throw new Error("COS list " + res.status);
+    const text = await res.text();
+    const keyRe = /<Key>([^<]+)<\/Key>/g;
+    let m, last = null, cnt = 0;
+    while ((m = keyRe.exec(text))) { cnt++; last = m[1]; }
+    n += cnt;
+    const trunc = /<IsTruncated>true<\/IsTruncated>/.test(text);
+    if (!trunc || !last) break;
+    marker = last;
+  }
+  cosCountCache = { ts: now, n };
+  return n;
+}
 function cosConfig(env) {
   const { COS_SECRET_ID: secretId, COS_SECRET_KEY: secretKey, COS_BUCKET: bucket, COS_REGION: region } = env;
   if (![secretId, secretKey, bucket, region].every(value => typeof value === "string" && value)) {
@@ -372,7 +412,12 @@ export default {
           else if (response?.Error) monitorError = `${response.Error.Code}:${response.Error.Message}`;
           else monitorError = "invalid monitor response";
         } catch (monErr) { monitorError = (monErr && monErr.message) || String(monErr); }
-        return json({ foods: totalN, photos: photosN, start_date: stats[0].start_date || null, storage: null, traffic, monitor_error: monitorError });
+        let cosCount = null, orphan = null, cosError = null;
+        try {
+          cosCount = await cosObjectCount(env);
+          orphan = Math.max(cosCount - photosN, 0);
+        } catch (cosErr) { cosError = (cosErr && cosErr.message) || String(cosErr); }
+        return json({ foods: totalN, photos: cosCount, photos_db: photosN, orphan, start_date: stats[0].start_date || null, storage: null, traffic, monitor_error: monitorError, cos_error: cosError });
       }
       if (path === "/api/migrate-regions") {
         await ensureSchema(sql);
