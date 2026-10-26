@@ -288,7 +288,7 @@ async function foodFromRow(env, r) {
   const modifyAt = JSON.parse(r.modify_at || "[]");
   return {
     ...r,
-    price: r.price === null ? null : Array.isArray(r.price) ? [Number(r.price[0]), r.price.length > 1 && r.price[1] !== null ? Number(r.price[1]) : null] : [Number(r.price), null],
+    price: r.price === null ? null : Array.isArray(r.price) ? [r.price.length && r.price[0] !== null ? Number(r.price[0]) : null, r.price.length > 1 && r.price[1] !== null ? Number(r.price[1]) : null] : [Number(r.price), null],
     ingredients: JSON.parse(r.ingredients),
     flavors: JSON.parse(r.flavors),
     categories: JSON.parse(r.categories),
@@ -303,9 +303,9 @@ async function foodFromRow(env, r) {
 function normalizePrice(value) {
   if (value === null || value === "") return null;
   const price = Array.isArray(value) ? value : [value];
-  const original = price.length ? Number(price[0]) : NaN;
+  const original = price.length && price[0] !== null && price[0] !== "" ? Number(price[0]) : null;
   const discount = price.length > 1 && price[1] !== null && price[1] !== "" ? Number(price[1]) : null;
-  if (!Number.isFinite(original) || original < 0 || (discount !== null && (!Number.isFinite(discount) || discount < 0))) return undefined;
+  if ((original !== null && (!Number.isFinite(original) || original < 0)) || (discount !== null && (!Number.isFinite(discount) || discount < 0))) return undefined;
   return JSON.stringify([original, discount]);
 }
 
