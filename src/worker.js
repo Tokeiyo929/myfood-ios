@@ -188,18 +188,57 @@ async function hmacSha1(data, key) {
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
+async function runCosCleanup(env) {
+  const sql = neon(env.DATABASE_URL);
+  await ensureSchema(sql);
+  const stats = await sql`SELECT image_path FROM foods WHERE image_path <> ''`;
+  const referenced = new Set(stats.map(r => r.image_path));
+  const keys = [];
+  let marker = "";
+  for (let i = 0; i < 100; i++) {
+    const q = await cosListQuery(env, marker);
+    const url = new URL(`https://${cosConfig(env).host}/?${q}`);
+    const res = await fetch(url.toString(), { headers: { "User-Agent": "myfood-worker" } });
+    if (!res.ok) throw new Error("COS list " + res.status);
+    const text = await res.text();
+    const keyRe = /<Key>([^<]+)<\/Key>/g;
+    let m, last = null;
+    while ((m = keyRe.exec(text))) { keys.push(m[1]); last = m[1]; }
+    const trunc = /<IsTruncated>true<\/IsTruncated>/.test(text);
+    if (!trunc || !last) break;
+    marker = last;
+  }
+  const orphans = keys.filter(k => !referenced.has(k));
+  const deleted = [];
+  for (const key of orphans) {
+    const ok = await cosDeleteObject(env, key);
+    if (ok) deleted.push(key);
+  }
+  await sql`CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[])`;
+  await sql`INSERT INTO cleanup_log (cos_count, db_count, orphan_count, deleted_keys) VALUES (${keys.length}, ${referenced.size}, ${orphans.length}, ${deleted})`;
+  return { cos: keys.length, db: referenced.size, orphan: orphans.length, deleted };
+}
+
 async function cosDeleteObject(env, key) {
-  const { host } = cosConfig(env);
-  const q = await cosListQuery(env, "");
-  const url = new URL(`https://${host}/${key}?${q}`);
-  const res = await fetch(url.toString(), { method: "DELETE", headers: { "User-Agent": "myfood-worker" } });
+  const { secretId, secretKey, host } = cosConfig(env);
+  const path = "/" + key;
+  const formatStr = `delete\n${path}\n\nhost=${host}\n`;
+  const sha1Hex = await sha1HexStr(formatStr);
+  const now = Math.floor(Date.now() / 1000) - 60;
+  const end = now + 600;
+  const signTime = `${now};${end}`;
+  const strToSign = `sha1\n${signTime}\n${sha1Hex}\n`;
+  const signKey = await hmacSha1(signTime, secretKey);
+  const signature = await hmacSha1(strToSign, signKey);
+  const q = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
+  const res = await fetch(`https://${host}/${encodeURI(key)}?${q}`, { method: "DELETE", headers: { "User-Agent": "myfood-worker" } });
   return res.ok;
 }
 let cosCountCache = null;
-async function cosListQuery(env, marker) {
+async function cosListQuery(env, marker, method = "get") {
   const { secretId, secretKey, host } = cosConfig(env);
   const path = "/";
-  const formatStr = `get\n${path}\n\nhost=${host}\n`;
+  const formatStr = `${method}\n${path}\n\nhost=${host}\n`;
   const sha1Hex = await sha1HexStr(formatStr);
   const now = Math.floor(Date.now() / 1000) - 60;
   const end = now + 600;
@@ -386,38 +425,8 @@ function ensureSchema(sql) {
 
 export default {
   async scheduled(controller, env, ctx) {
-    const sql = neon(env.DATABASE_URL);
-    await ensureSchema(sql);
-    const stats = await sql`SELECT image_path FROM foods WHERE image_path <> ''`;
-    const referenced = new Set(stats.map(r => r.image_path));
-    const keys = [];
-    let marker = "";
-    for (let i = 0; i < 100; i++) {
-      const q = await cosListQuery(env, marker);
-      const url = new URL(`https://${cosConfig(env).host}/?${q}`);
-      const res = await fetch(url.toString(), { headers: { "User-Agent": "myfood-worker" } });
-      if (!res.ok) throw new Error("COS list " + res.status);
-      const text = await res.text();
-      const keyRe = /<Key>([^<]+)<\/Key>/g;
-      let m, last = null;
-      while ((m = keyRe.exec(text))) { keys.push(m[1]); last = m[1]; }
-      const trunc = /<IsTruncated>true<\/IsTruncated>/.test(text);
-      if (!trunc || !last) break;
-      marker = last;
-    }
-    const orphans = keys.filter(k => !referenced.has(k));
-    const deleted = [];
-    for (const key of orphans) {
-      const ok = await cosDeleteObject(env, key);
-      if (ok) deleted.push(key);
-    }
-    const log = `[${new Date().toISOString()}] cos-orphan-clean: cos=${keys.length} db=${referenced.size} orphan=${orphans.length} deleted=${deleted.length}${deleted.length ? " keys=" + deleted.join(",") : ""}`;
-    await fetch("https://api.github.com/repos/Tokeiyo929/myfood-worker/issues", {
-      method: "POST",
-      headers: { "Authorization": "token " + env.GITHUB_TOKEN, "Content-Type": "application/json", "User-Agent": "myfood-worker" },
-      body: JSON.stringify({ title: deleted.length ? `COS清理 ${new Date().toISOString().slice(0, 10)}：删除 ${deleted.length} 张孤儿照片` : `COS巡检 ${new Date().toISOString().slice(0, 10)}：无孤儿照片`, body: deleted.length ? "已删除：\n" + deleted.map(k => "- " + k).join("\n") : `COS 共 ${keys.length} 个对象，数据库引用 ${referenced.size} 条，无孤儿。` })
-    });
-    console.log(log);
+    const r = await runCosCleanup(env);
+    console.log('[cos-orphan-clean] cos=' + r.cos + ' db=' + r.db + ' orphan=' + r.orphan + ' deleted=' + r.deleted.length);
   },
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -459,6 +468,11 @@ export default {
           orphan = Math.max(cosCount - photosN, 0);
         } catch (cosErr) { cosError = (cosErr && cosErr.message) || String(cosErr); }
         return json({ foods: totalN, photos: cosCount, photos_db: photosN, orphan, start_date: stats[0].start_date || null, storage: null, traffic, monitor_error: monitorError, cos_error: cosError });
+      }
+      if (path === "/api/cos-clean" && request.method === "POST") {
+        if (request.headers.get("x-cleanup-token") !== env.CLEANUP_TOKEN) return json({ error: "unauthorized" }, 401);
+        const r = await runCosCleanup(env);
+        return json(r);
       }
       if (path === "/api/migrate-regions") {
         await ensureSchema(sql);
