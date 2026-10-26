@@ -188,6 +188,13 @@ async function hmacSha1(data, key) {
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
+async function cosDeleteObject(env, key) {
+  const { host } = cosConfig(env);
+  const q = await cosListQuery(env, "");
+  const url = new URL(`https://${host}/${key}?${q}`);
+  const res = await fetch(url.toString(), { method: "DELETE", headers: { "User-Agent": "myfood-worker" } });
+  return res.ok;
+}
 let cosCountCache = null;
 async function cosListQuery(env, marker) {
   const { secretId, secretKey, host } = cosConfig(env);
@@ -378,6 +385,40 @@ function ensureSchema(sql) {
 }
 
 export default {
+  async scheduled(controller, env, ctx) {
+    const sql = neon(env.DATABASE_URL);
+    await ensureSchema(sql);
+    const stats = await sql`SELECT image_path FROM foods WHERE image_path <> ''`;
+    const referenced = new Set(stats.map(r => r.image_path));
+    const keys = [];
+    let marker = "";
+    for (let i = 0; i < 100; i++) {
+      const q = await cosListQuery(env, marker);
+      const url = new URL(`https://${cosConfig(env).host}/?${q}`);
+      const res = await fetch(url.toString(), { headers: { "User-Agent": "myfood-worker" } });
+      if (!res.ok) throw new Error("COS list " + res.status);
+      const text = await res.text();
+      const keyRe = /<Key>([^<]+)<\/Key>/g;
+      let m, last = null;
+      while ((m = keyRe.exec(text))) { keys.push(m[1]); last = m[1]; }
+      const trunc = /<IsTruncated>true<\/IsTruncated>/.test(text);
+      if (!trunc || !last) break;
+      marker = last;
+    }
+    const orphans = keys.filter(k => !referenced.has(k));
+    const deleted = [];
+    for (const key of orphans) {
+      const ok = await cosDeleteObject(env, key);
+      if (ok) deleted.push(key);
+    }
+    const log = `[${new Date().toISOString()}] cos-orphan-clean: cos=${keys.length} db=${referenced.size} orphan=${orphans.length} deleted=${deleted.length}${deleted.length ? " keys=" + deleted.join(",") : ""}`;
+    await fetch("https://api.github.com/repos/Tokeiyo929/myfood-worker/issues", {
+      method: "POST",
+      headers: { "Authorization": "token " + env.GITHUB_TOKEN, "Content-Type": "application/json", "User-Agent": "myfood-worker" },
+      body: JSON.stringify({ title: deleted.length ? `COS清理 ${new Date().toISOString().slice(0, 10)}：删除 ${deleted.length} 张孤儿照片` : `COS巡检 ${new Date().toISOString().slice(0, 10)}：无孤儿照片`, body: deleted.length ? "已删除：\n" + deleted.map(k => "- " + k).join("\n") : `COS 共 ${keys.length} 个对象，数据库引用 ${referenced.size} 条，无孤儿。` })
+    });
+    console.log(log);
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
