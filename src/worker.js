@@ -300,6 +300,19 @@ async function foodFromRow(env, r) {
   };
 }
 
+function normalizePrice(value) {
+  if (value === null || value === "") return null;
+  const price = Array.isArray(value) ? value : [value];
+  const original = price.length ? Number(price[0]) : NaN;
+  const discount = price.length > 1 && price[1] !== null && price[1] !== "" ? Number(price[1]) : null;
+  if (!Number.isFinite(original) || original < 0 || (discount !== null && (!Number.isFinite(discount) || discount < 0))) return undefined;
+  return JSON.stringify([original, discount]);
+}
+
+function worthItValue(value) {
+  return value === true ? "yes" : value === false ? "no" : "";
+}
+
 let schemaPromise;
 
 async function initSchema(sql) {
@@ -342,7 +355,7 @@ export default {
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/stats") {
         await ensureSchema(sql);
-        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, '2026-09-29' AS start_date FROM foods`;
+        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;
         const totalN = Number(stats[0].n);
         const photosN = Number(stats[0].photos);
         let traffic = null, monitorError = null;
@@ -449,18 +462,12 @@ export default {
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (["name", "brand_name", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
-        let price = null;
-        if (item.price !== null && item.price !== "") {
-          const p = Array.isArray(item.price) ? item.price : [item.price];
-          const orig = p.length ? Number(p[0]) : NaN;
-          const disc = p.length > 1 && p[1] !== null && p[1] !== "" ? Number(p[1]) : null;
-          if (!Number.isFinite(orig) || orig < 0 || (disc !== null && (!Number.isFinite(disc) || disc < 0))) return json({ error: "invalid price" }, 400);
-          price = JSON.stringify([orig, disc]);
-        }
+        const price = normalizePrice(item.price);
+        if (price === undefined) return json({ error: "invalid price" }, 400);
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price === null ? null : price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${item.worth_it === true ? 'yes' : item.worth_it === false ? 'no' : ''}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${worthItValue(item.worth_it)}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
@@ -484,14 +491,8 @@ export default {
           if (f.worth_it !== undefined && f.worth_it !== null && typeof f.worth_it !== "boolean") return json({ error: "invalid worth_it" }, 400);
           let price;
           if (f.price !== undefined) {
-            if (f.price === null || f.price === "") price = null;
-            else {
-              const p = Array.isArray(f.price) ? f.price : [f.price];
-              const orig = p.length ? Number(p[0]) : NaN;
-              const disc = p.length > 1 && p[1] !== null && p[1] !== "" ? Number(p[1]) : null;
-              if (!Number.isFinite(orig) || orig < 0 || (disc !== null && (!Number.isFinite(disc) || disc < 0))) return json({ error: "invalid price" }, 400);
-              price = JSON.stringify([orig, disc]);
-            }
+            price = normalizePrice(f.price);
+            if (price === undefined) return json({ error: "invalid price" }, 400);
           }
           const columnValues = [
             ["name", f.name],
@@ -502,7 +503,7 @@ export default {
             ["flavors", f.flavors !== undefined ? JSON.stringify(f.flavors) : undefined],
             ["preference", f.preference],
             ["comment", f.comment !== undefined ? JSON.stringify(f.comment) : undefined],
-            ["worth_it", f.worth_it !== undefined ? (f.worth_it === null ? "" : f.worth_it ? "yes" : "no") : undefined],
+            ["worth_it", f.worth_it !== undefined ? worthItValue(f.worth_it) : undefined],
             ["image_path", f.image_path],
             ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
           ].filter(column => column[1] !== undefined);
@@ -530,7 +531,7 @@ export default {
       return json({ error: "not found" }, 404);
     } catch (e) {
       console.error(e);
-      return json({ error: "internal server error", detail: String(e && e.message || e) }, 500);
+      return json({ error: "internal server error" }, 500);
     }
   },
 };
