@@ -4,6 +4,7 @@ import { neon } from "@neondatabase/serverless";
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
   image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, max_upload_bytes: 20 * 1024 * 1024 },
+  storage: { prefix: "myfood/", page_size: 1000, signature_expiry: 600, count_cache_ms: 10 * 60 * 1000 },
   monitor: { host: "monitor.tencentcloudapi.com", service: "monitor", region: "ap-guangzhou", version: "2018-07-24", namespace: "QCE/COS", metric: "InternetTraffic", period: 86400, window: 86400, timeout: 10000 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
@@ -21,6 +22,20 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
+
+let trackTableReady = false;
+async function ensureTrackTable(sql) {
+  if (trackTableReady) return;
+  await sql`CREATE TABLE IF NOT EXISTS track_points (
+    id BIGSERIAL PRIMARY KEY,
+    lat DOUBLE PRECISION NOT NULL,
+    lng DOUBLE PRECISION NOT NULL,
+    accuracy DOUBLE PRECISION,
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`;
+  await sql`CREATE INDEX IF NOT EXISTS track_points_day_idx ON track_points (recorded_at)`;
+  trackTableReady = true;
+}
 
 function calcGps(dv, base, gpsPtr, little) {
   try {
@@ -188,44 +203,50 @@ async function hmacSha1(data, key) {
 }
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
+async function listCosKeys(env) {
+  const { host } = cosConfig(env);
+  const keys = [];
+  let marker = "";
+  while (true) {
+    const q = await cosListQuery(env, marker);
+    const res = await fetch(`https://${host}/?${q}`, { headers: { "User-Agent": "myfood-worker" } });
+    if (!res.ok) throw new Error("COS list " + res.status);
+    const text = await res.text();
+    const keyRe = /<Key>([^<]+)<\/Key>/g;
+    let match, last = null;
+    while ((match = keyRe.exec(text))) { keys.push(match[1]); last = match[1]; }
+    if (!/<IsTruncated>true<\/IsTruncated>/.test(text)) return keys;
+    if (!last || last === marker) throw new Error("COS list pagination stalled");
+    marker = last;
+  }
+}
+
 async function runCosCleanup(env) {
   const sql = neon(env.DATABASE_URL);
   await ensureSchema(sql);
   const stats = await sql`SELECT image_path FROM foods WHERE image_path <> ''`;
-  const referenced = new Set(stats.map(r => r.image_path));
-  const keys = [];
-  let marker = "";
-  for (let i = 0; i < 100; i++) {
-    const q = await cosListQuery(env, marker);
-    const url = new URL(`https://${cosConfig(env).host}/?${q}`);
-    const res = await fetch(url.toString(), { headers: { "User-Agent": "myfood-worker" } });
-    if (!res.ok) throw new Error("COS list " + res.status);
-    const text = await res.text();
-    const keyRe = /<Key>([^<]+)<\/Key>/g;
-    let m, last = null;
-    while ((m = keyRe.exec(text))) { keys.push(m[1]); last = m[1]; }
-    const trunc = /<IsTruncated>true<\/IsTruncated>/.test(text);
-    if (!trunc || !last) break;
-    marker = last;
-  }
+  const referenced = new Set(stats.map(r => r.image_path).filter(key => key.startsWith(CONFIG.storage.prefix)));
+  const keys = await listCosKeys(env);
   const orphans = keys.filter(k => !referenced.has(k));
   const deleted = [];
+  const failed = [];
   for (const key of orphans) {
     const ok = await cosDeleteObject(env, key);
     if (ok) deleted.push(key);
+    else failed.push(key);
   }
-  await sql`CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[])`;
-  await sql`INSERT INTO cleanup_log (cos_count, db_count, orphan_count, deleted_keys) VALUES (${keys.length}, ${referenced.size}, ${orphans.length}, ${deleted})`;
-  return { cos: keys.length, db: referenced.size, orphan: orphans.length, deleted };
+  await sql`INSERT INTO cleanup_log (cos_count, db_count, orphan_count, deleted_keys, failed_keys) VALUES (${keys.length}, ${referenced.size}, ${orphans.length}, ${deleted}, ${failed})`;
+  return { cos: keys.length, db: referenced.size, orphan: orphans.length, deleted, failed };
 }
 
 async function cosDeleteObject(env, key) {
+  if (!key.startsWith(CONFIG.storage.prefix)) return false;
   const { secretId, secretKey, host } = cosConfig(env);
   const path = "/" + key;
   const formatStr = `delete\n${path}\n\nhost=${host}\n`;
   const sha1Hex = await sha1HexStr(formatStr);
   const now = Math.floor(Date.now() / 1000) - 60;
-  const end = now + 600;
+  const end = now + CONFIG.storage.signature_expiry;
   const signTime = `${now};${end}`;
   const strToSign = `sha1\n${signTime}\n${sha1Hex}\n`;
   const signKey = await hmacSha1(signTime, secretKey);
@@ -234,45 +255,29 @@ async function cosDeleteObject(env, key) {
   const res = await fetch(`https://${host}/${encodeURI(key)}?${q}`, { method: "DELETE", headers: { "User-Agent": "myfood-worker" } });
   return res.ok;
 }
-let cosCountCache = null;
-async function cosListQuery(env, marker, method = "get") {
+let cosObjectsCache = null;
+async function cosListQuery(env, marker) {
   const { secretId, secretKey, host } = cosConfig(env);
   const path = "/";
-  const formatStr = `${method}\n${path}\n\nhost=${host}\n`;
+  const formatStr = `get\n${path}\n\nhost=${host}\n`;
   const sha1Hex = await sha1HexStr(formatStr);
   const now = Math.floor(Date.now() / 1000) - 60;
-  const end = now + 600;
+  const end = now + CONFIG.storage.signature_expiry;
   const signTime = `${now};${end}`;
   const strToSign = `sha1\n${signTime}\n${sha1Hex}\n`;
   const signKey = await hmacSha1(signTime, secretKey);
   const signature = await hmacSha1(strToSign, signKey);
-  const params = new URLSearchParams({ "max-keys": "1000", "q-sign-algorithm": "sha1", "q-ak": secretId, "q-sign-time": signTime, "q-key-time": signTime, "q-header-list": "host", "q-url-param-list": "", "q-signature": signature });
+  const params = new URLSearchParams({ "max-keys": String(CONFIG.storage.page_size), prefix: CONFIG.storage.prefix, "q-sign-algorithm": "sha1", "q-ak": secretId, "q-sign-time": signTime, "q-key-time": signTime, "q-header-list": "host", "q-url-param-list": "", "q-signature": signature });
   if (marker) params.set("marker", marker);
   return params.toString();
 }
-async function cosObjectCount(env) {
-  const now = Date.now();
-  if (cosCountCache && now - cosCountCache.ts < 600000) return cosCountCache.n;
+async function cosObjectKeys(env, useCache = false) {
   const { host } = cosConfig(env);
-  let marker = "", n = 0;
-  for (let i = 0; i < 100; i++) {
-    const q = await cosListQuery(env, marker);
-    const url = new URL(`https://${host}/?${q}`);
-    url.searchParams.set("max-keys", "1000");
-    if (marker) url.searchParams.set("marker", marker);
-    const res = await fetch(url.toString(), { headers: { "User-Agent": "myfood-worker" } });
-    if (!res.ok) throw new Error("COS list " + res.status);
-    const text = await res.text();
-    const keyRe = /<Key>([^<]+)<\/Key>/g;
-    let m, last = null, cnt = 0;
-    while ((m = keyRe.exec(text))) { cnt++; last = m[1]; }
-    n += cnt;
-    const trunc = /<IsTruncated>true<\/IsTruncated>/.test(text);
-    if (!trunc || !last) break;
-    marker = last;
-  }
-  cosCountCache = { ts: now, n };
-  return n;
+  const now = Date.now();
+  if (useCache && cosObjectsCache && cosObjectsCache.host === host && now - cosObjectsCache.ts < CONFIG.storage.count_cache_ms) return cosObjectsCache.keys;
+  const keys = await listCosKeys(env);
+  if (useCache) cosObjectsCache = { host, ts: now, keys };
+  return keys;
 }
 function cosConfig(env) {
   const { COS_SECRET_ID: secretId, COS_SECRET_KEY: secretKey, COS_BUCKET: bucket, COS_REGION: region } = env;
@@ -389,9 +394,11 @@ async function foodFromRow(env, r) {
 function normalizePrice(value) {
   if (value === null || value === "") return null;
   const price = Array.isArray(value) ? value : [value];
+  if (!price.length) return null;
   const original = price.length && price[0] !== null && price[0] !== "" ? Number(price[0]) : null;
   const discount = price.length > 1 && price[1] !== null && price[1] !== "" ? Number(price[1]) : null;
   if ((original !== null && (!Number.isFinite(original) || original < 0)) || (discount !== null && (!Number.isFinite(discount) || discount < 0))) return undefined;
+  if (original === null && discount === null) return null;
   return JSON.stringify([original, discount]);
 }
 
@@ -415,6 +422,8 @@ async function initSchema(sql) {
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
   await sql`CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL)`;
+  await sql`CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}')`;
+  await sql`ALTER TABLE cleanup_log ADD COLUMN IF NOT EXISTS failed_keys TEXT[] NOT NULL DEFAULT '{}'`;
 }
 
 // ponytail: per-isolate schema init; use deployment migrations when schema changes become frequent.
@@ -426,7 +435,7 @@ function ensureSchema(sql) {
 export default {
   async scheduled(controller, env, ctx) {
     const r = await runCosCleanup(env);
-    console.log('[cos-orphan-clean] cos=' + r.cos + ' db=' + r.db + ' orphan=' + r.orphan + ' deleted=' + r.deleted.length);
+    console.log('[cos-orphan-clean] cos=' + r.cos + ' db=' + r.db + ' orphan=' + r.orphan + ' deleted=' + r.deleted.length + ' failed=' + r.failed.length);
   },
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -445,7 +454,7 @@ export default {
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/stats") {
         await ensureSchema(sql);
-        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;
+        const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, array_agg(image_path) FILTER (WHERE image_path <> '') AS image_paths, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;
         const totalN = Number(stats[0].n);
         const photosN = Number(stats[0].photos);
         let traffic = null, monitorError = null;
@@ -464,8 +473,10 @@ export default {
         } catch (monErr) { monitorError = (monErr && monErr.message) || String(monErr); }
         let cosCount = null, orphan = null, cosError = null;
         try {
-          cosCount = await cosObjectCount(env);
-          orphan = Math.max(cosCount - photosN, 0);
+          const keys = await cosObjectKeys(env, true);
+          const referenced = new Set(stats[0].image_paths || []);
+          cosCount = keys.length;
+          orphan = keys.filter(key => !referenced.has(key)).length;
         } catch (cosErr) { cosError = (cosErr && cosErr.message) || String(cosErr); }
         return json({ foods: totalN, photos: cosCount, photos_db: photosN, orphan, start_date: stats[0].start_date || null, storage: null, traffic, monitor_error: monitorError, cos_error: cosError });
       }
@@ -544,7 +555,7 @@ export default {
         const buf = await file.arrayBuffer();
         const extMatch = (file.name || "").match(/\.([a-z0-9]+)$/i);
         const ext = extMatch ? "." + extMatch[1].toLowerCase() : ".jpg";
-        const key = "myfood/" + crypto.randomUUID() + ext;
+        const key = CONFIG.storage.prefix + crypto.randomUUID() + ext;
         await cosPut(env, key, buf, file.type || "image/jpeg");
         return json({ path: key, metadata: parseMeta(buf) });
       }
@@ -627,6 +638,38 @@ export default {
         const rows = await sql`DELETE FROM foods WHERE id = ${id} RETURNING id`;
         if (!rows.length) return json({ error: "not found" }, 404);
         return json({ id });
+      }
+      if (path === "/api/tracks" && request.method === "POST") {
+        await ensureTrackTable(sql);
+        const body = await request.json();
+        const points = Array.isArray(body.points) ? body.points : [];
+        if (!points.length) return json({ error: "points required" }, 400);
+        if (points.length > 500) return json({ error: "too many points, max 500" }, 400);
+        const values = [];
+        const params = [];
+        let idx = 1;
+        for (const p of points) {
+          const lat = Number(p.lat), lng = Number(p.lng), ts = Number(p.ts);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(ts)) return json({ error: "invalid point" }, 400);
+          if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return json({ error: "invalid coordinate" }, 400);
+          values.push("($" + idx + ", $" + (idx + 1) + ", $" + (idx + 2) + ", to_timestamp($" + (idx + 3) + " / 1000.0))");
+          params.push(lat, lng, p.acc != null ? Number(p.acc) : null, ts);
+          idx += 4;
+        }
+        await sql.query("INSERT INTO track_points (lat, lng, accuracy, recorded_at) VALUES " + values.join(", "), params);
+        return json({ inserted: points.length });
+      }
+      if (path === "/api/tracks" && request.method === "GET") {
+        await ensureTrackTable(sql);
+        const day = url.searchParams.get("day");
+        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: "day required (YYYY-MM-DD)" }, 400);
+        const rows = await sql`SELECT lat, lng, accuracy, EXTRACT(EPOCH FROM recorded_at) * 1000 AS ts FROM track_points WHERE recorded_at >= ${day + " 00:00:00"}::timestamp AND recorded_at < (${day + " 00:00:00"}::timestamp + interval '1 day') ORDER BY recorded_at ASC`;
+        return json({ day, points: rows });
+      }
+      if (path === "/api/tracks/days" && request.method === "GET") {
+        await ensureTrackTable(sql);
+        const rows = await sql`SELECT to_char(recorded_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS points FROM track_points GROUP BY day ORDER BY day DESC LIMIT 60`;
+        return json({ days: rows });
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
