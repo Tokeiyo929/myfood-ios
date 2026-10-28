@@ -3,7 +3,7 @@ import { neon } from "@neondatabase/serverless";
 
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
-  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, max_upload_bytes: 20 * 1024 * 1024 },
+  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, client_upload_timeout: 100000, max_upload_bytes: 20 * 1024 * 1024 },
   storage: { prefix: "myfood/", page_size: 1000, signature_expiry: 600, count_cache_ms: 10 * 60 * 1000 },
   monitor: { host: "monitor.tencentcloudapi.com", service: "monitor", region: "ap-guangzhou", version: "2018-07-24", namespace: "QCE/COS", metric: "InternetTraffic", period: 86400, window: 86400, timeout: 10000 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
@@ -361,7 +361,7 @@ ${sha1Hex}
   const signKey = await hmacSha1(signTime, secretKey);
   const signature = await hmacSha1(strToSign, signKey);
   const auth = `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${signTime}&q-key-time=${signTime}&q-header-list=host&q-url-param-list=&q-signature=${signature}`;
-  const url = `https://${host}/${key}`;
+  const url = `https://${host}/${encodeURI(key)}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), CONFIG.image.upload_timeout);
   try {
@@ -552,11 +552,11 @@ export default {
         if (!file || typeof file.arrayBuffer !== "function") return json({ error: "image required" }, 400);
         if (file.type && !file.type.startsWith("image/")) return json({ error: "image type required" }, 400);
         if (file.size > CONFIG.image.max_upload_bytes) return json({ error: "image too large" }, 413);
-        const buf = await file.arrayBuffer();
         const extMatch = (file.name || "").match(/\.([a-z0-9]+)$/i);
         const ext = extMatch ? "." + extMatch[1].toLowerCase() : ".jpg";
         const key = CONFIG.storage.prefix + crypto.randomUUID() + ext;
-        await cosPut(env, key, buf, file.type || "image/jpeg");
+        await cosPut(env, key, file, file.type || "image/jpeg");
+        const buf = await file.arrayBuffer();
         return json({ path: key, metadata: parseMeta(buf) });
       }
       if (path === "/api/ingredients" && request.method === "POST") {
