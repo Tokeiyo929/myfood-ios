@@ -5,6 +5,7 @@ const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
   image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, client_upload_timeout: 100000, max_upload_bytes: 20 * 1024 * 1024 },
   storage: { prefix: "myfood/", page_size: 1000, signature_expiry: 600, count_cache_ms: 10 * 60 * 1000 },
+  tracking: { max_points: 500, days_limit: 60 },
   monitor: { host: "monitor.tencentcloudapi.com", service: "monitor", region: "ap-guangzhou", version: "2018-07-24", namespace: "QCE/COS", metric: "InternetTraffic", period: 86400, window: 86400, timeout: 10000 },
   flavor_scale: { default_level: 50, min_level: 0, max_level: 100, low_threshold: 25, mid_threshold: 50, high_threshold: 75 },
   preferences: {
@@ -23,18 +24,21 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-let trackTableReady = false;
-async function ensureTrackTable(sql) {
-  if (trackTableReady) return;
-  await sql`CREATE TABLE IF NOT EXISTS track_points (
-    id BIGSERIAL PRIMARY KEY,
-    lat DOUBLE PRECISION NOT NULL,
-    lng DOUBLE PRECISION NOT NULL,
-    accuracy DOUBLE PRECISION,
-    recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
-  )`;
-  await sql`CREATE INDEX IF NOT EXISTS track_points_day_idx ON track_points (recorded_at)`;
-  trackTableReady = true;
+let trackTablePromise;
+function ensureTrackTable(sql) {
+  if (!trackTablePromise) {
+    trackTablePromise = (async () => {
+      await sql`CREATE TABLE IF NOT EXISTS track_points (
+        id BIGSERIAL PRIMARY KEY,
+        lat DOUBLE PRECISION NOT NULL,
+        lng DOUBLE PRECISION NOT NULL,
+        accuracy DOUBLE PRECISION,
+        recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`;
+      await sql`CREATE INDEX IF NOT EXISTS track_points_day_idx ON track_points (recorded_at)`;
+    })().catch(error => { trackTablePromise = null; throw error; });
+  }
+  return trackTablePromise;
 }
 
 function calcGps(dv, base, gpsPtr, little) {
@@ -231,9 +235,12 @@ async function runCosCleanup(env) {
   const deleted = [];
   const failed = [];
   for (const key of orphans) {
-    const ok = await cosDeleteObject(env, key);
-    if (ok) deleted.push(key);
-    else failed.push(key);
+    try {
+      if (await cosDeleteObject(env, key)) deleted.push(key);
+      else failed.push(key);
+    } catch (error) {
+      failed.push(key);
+    }
   }
   await sql`INSERT INTO cleanup_log (cos_count, db_count, orphan_count, deleted_keys, failed_keys) VALUES (${keys.length}, ${referenced.size}, ${orphans.length}, ${deleted}, ${failed})`;
   return { cos: keys.length, db: referenced.size, orphan: orphans.length, deleted, failed };
@@ -379,7 +386,7 @@ async function foodFromRow(env, r) {
   const modifyAt = JSON.parse(r.modify_at || "[]");
   return {
     ...r,
-    price: r.price === null ? null : Array.isArray(r.price) ? [r.price.length && r.price[0] !== null ? Number(r.price[0]) : null, r.price.length > 1 && r.price[1] !== null ? Number(r.price[1]) : null] : [Number(r.price), null],
+    price: readPrice(r.price),
     ingredients: JSON.parse(r.ingredients),
     flavors: JSON.parse(r.flavors),
     categories: JSON.parse(r.categories),
@@ -395,11 +402,19 @@ function normalizePrice(value) {
   if (value === null || value === "") return null;
   const price = Array.isArray(value) ? value : [value];
   if (!price.length) return null;
-  const original = price.length && price[0] !== null && price[0] !== "" ? Number(price[0]) : null;
-  const discount = price.length > 1 && price[1] !== null && price[1] !== "" ? Number(price[1]) : null;
+  const original = price[0] !== null && price[0] !== "" ? Number(price[0]) : null;
+  const discount = price[1] !== undefined && price[1] !== null && price[1] !== "" ? Number(price[1]) : null;
   if ((original !== null && (!Number.isFinite(original) || original < 0)) || (discount !== null && (!Number.isFinite(discount) || discount < 0))) return undefined;
   if (original === null && discount === null) return null;
   return JSON.stringify([original, discount]);
+}
+
+function readPrice(value) {
+  if (value === null) return null;
+  if (!Array.isArray(value)) return [Number(value), null];
+  const original = value[0] !== undefined && value[0] !== null && value[0] !== "" ? Number(value[0]) : null;
+  const discount = value[1] !== undefined && value[1] !== null && value[1] !== "" ? Number(value[1]) : null;
+  return original === null && discount === null ? null : [original, discount];
 }
 
 function worthItValue(value) {
@@ -448,7 +463,7 @@ export default {
       }
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
       if (path === "/api/config") {
-        return json({ pagination: CONFIG.pagination, image: CONFIG.image, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
+        return json({ pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
       }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
@@ -481,7 +496,8 @@ export default {
         return json({ foods: totalN, photos: cosCount, photos_db: photosN, orphan, start_date: stats[0].start_date || null, storage: null, traffic, monitor_error: monitorError, cos_error: cosError });
       }
       if (path === "/api/cos-clean" && request.method === "POST") {
-        if (request.headers.get("x-cleanup-token") !== env.CLEANUP_TOKEN) return json({ error: "unauthorized" }, 401);
+        const token = env.CLEANUP_TOKEN;
+        if (!token || request.headers.get("x-cleanup-token") !== token) return json({ error: "unauthorized" }, 401);
         const r = await runCosCleanup(env);
         return json(r);
       }
@@ -644,7 +660,7 @@ export default {
         const body = await request.json();
         const points = Array.isArray(body.points) ? body.points : [];
         if (!points.length) return json({ error: "points required" }, 400);
-        if (points.length > 500) return json({ error: "too many points, max 500" }, 400);
+        if (points.length > CONFIG.tracking.max_points) return json({ error: `too many points, max ${CONFIG.tracking.max_points}` }, 400);
         const values = [];
         const params = [];
         let idx = 1;
@@ -653,7 +669,9 @@ export default {
           if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(ts)) return json({ error: "invalid point" }, 400);
           if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return json({ error: "invalid coordinate" }, 400);
           values.push("($" + idx + ", $" + (idx + 1) + ", $" + (idx + 2) + ", to_timestamp($" + (idx + 3) + " / 1000.0))");
-          params.push(lat, lng, p.acc != null ? Number(p.acc) : null, ts);
+          const accuracy = p.acc == null ? null : Number(p.acc);
+          if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0)) return json({ error: "invalid accuracy" }, 400);
+          params.push(lat, lng, accuracy, ts);
           idx += 4;
         }
         await sql.query("INSERT INTO track_points (lat, lng, accuracy, recorded_at) VALUES " + values.join(", "), params);
@@ -668,7 +686,7 @@ export default {
       }
       if (path === "/api/tracks/days" && request.method === "GET") {
         await ensureTrackTable(sql);
-        const rows = await sql`SELECT to_char(recorded_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS points FROM track_points GROUP BY day ORDER BY day DESC LIMIT 60`;
+        const rows = await sql`SELECT to_char(recorded_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS points FROM track_points GROUP BY day ORDER BY day DESC LIMIT ${CONFIG.tracking.days_limit}`;
         return json({ days: rows });
       }
       return json({ error: "not found" }, 404);
