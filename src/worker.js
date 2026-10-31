@@ -392,6 +392,7 @@ async function foodFromRow(env, r) {
     categories: JSON.parse(r.categories),
     image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
     image_metadata: JSON.parse(r.image_metadata),
+    category_rank: JSON.parse(r.category_rank || "{}"),
     modify_at: modifyAt,
     comment: JSON.parse(r.comment),
     repurchase: Math.max(0, modifyAt.length - 1),
@@ -430,6 +431,7 @@ async function initSchema(sql) {
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS worth_it VARCHAR(4) NOT NULL DEFAULT ''`;
   await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'price' AND data_type = 'numeric') THEN ALTER TABLE foods ALTER COLUMN price DROP DEFAULT; ALTER TABLE foods ALTER COLUMN price TYPE JSONB USING CASE WHEN price IS NULL THEN NULL ELSE jsonb_build_array(price) END; END IF; END $$`;
   await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]'`;
+  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS category_rank TEXT NOT NULL DEFAULT '{}'`;
   await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'created_at') THEN UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]'; END IF; END $$;`;
   await sql`ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count`;
   await sql`ALTER TABLE foods DROP COLUMN IF EXISTS created_at`;
@@ -531,7 +533,7 @@ export default {
         const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) = to_char(now(), 'YYYY-MM-DD')" : ''}`;
         const totalRes = await sql.query(`SELECT COUNT(*) AS total ${base}`, params);
         const total = Number(totalRes[0].total);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
         const items = await Promise.all(rows.map(r => foodFromRow(env, r)));
         return json({ items, total });
       }
@@ -539,7 +541,7 @@ export default {
         const id = Number(path.split("/").pop());
         if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         await ensureSchema(sql);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata FROM foods WHERE id = ${id}`, []);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata, category_rank FROM foods WHERE id = ${id}`, []);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0]));
       }
@@ -629,6 +631,7 @@ export default {
           if (["name", "brand_name", "image_path"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
           if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] !== undefined && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
           if (f.image_metadata !== undefined && (!f.image_metadata || typeof f.image_metadata !== "object" || Array.isArray(f.image_metadata))) return json({ error: "invalid image metadata" }, 400);
+          if (f.category_rank !== undefined && (!f.category_rank || typeof f.category_rank !== "object" || Array.isArray(f.category_rank))) return json({ error: "invalid category rank" }, 400);
           if (f.worth_it !== undefined && f.worth_it !== null && typeof f.worth_it !== "boolean") return json({ error: "invalid worth_it" }, 400);
           let price;
           if (f.price !== undefined) {
@@ -647,10 +650,14 @@ export default {
             ["worth_it", f.worth_it !== undefined ? worthItValue(f.worth_it) : undefined],
             ["image_path", f.image_path],
             ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
+            ["category_rank", f.category_rank !== undefined ? JSON.stringify(f.category_rank) : undefined],
           ].filter(column => column[1] !== undefined);
           if (!columnValues.length) return json({ error: "fields required" }, 400);
           const assignments = columnValues.map((column, index) => column[0] + " = $" + (index + 2)).join(", ");
-          const queryText = "UPDATE foods SET " + assignments + ", modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END) WHERE id = $1 RETURNING id";
+          // 仅保存排序时不追加 modify_at：调排名不算复购
+          const rankOnly = columnValues.length === 1 && columnValues[0][0] === "category_rank";
+          const modifyAtSql = rankOnly ? "" : ", modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END)";
+          const queryText = "UPDATE foods SET " + assignments + modifyAtSql + " WHERE id = $1 RETURNING id";
           rows = await sql.query(queryText, [id, ...columnValues.map(column => column[1])]);
         } else if (item.comment !== undefined) {
           if (!Array.isArray(item.comment)) return json({ error: "invalid comment" }, 400);
