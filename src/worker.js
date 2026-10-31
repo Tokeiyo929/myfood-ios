@@ -548,6 +548,20 @@ export default {
         const rows = await sql`SELECT id, name, parentcategories FROM categories ORDER BY id`;
         return json({ items: rows });
       }
+      if (path === "/api/categories" && request.method === "POST") {
+        const body = await request.json();
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (!items.length) return json({ error: "empty items" }, 400);
+        await ensureSchema(sql);
+        let n = 0;
+        for (const it of items) {
+          const name = (it.name || "").trim();
+          if (!name) continue;
+          await sql`INSERT INTO categories (name, parentcategories) VALUES (${name}, ${(it.parentcategories || "").trim()}) ON CONFLICT (name) DO UPDATE SET parentcategories = EXCLUDED.parentcategories`;
+          n += 1;
+        }
+        return json({ processed: n });
+      }
       if (path === "/api/ingredients" && request.method === "GET") {
         const search = (url.searchParams.get("search") || "").trim();
         const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
