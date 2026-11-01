@@ -30,8 +30,8 @@ module.exports = [
   { name: '圣诞史多伦', parentcategories: '德国' },        // Stollen 德累斯顿
   { name: '纽伦堡姜饼', parentcategories: '德国' },        // Lebkuchen
   // 瑞士
-  { name: '瑞士卷', parentcategories: '瑞士' },            // 起源有争议（中欧/英国），名称归属瑞士最广泛
-  { name: '蛋白霜', parentcategories: '瑞士' },            // Meringue，梅林根起源说最广泛
+  { name: '瑞士卷', parentcategories: '瑞士' },            // 拉鲁斯称 gâteau roulé/roulé suisse，"suisse"为店号式美称，起源中欧无定论；按名称归属瑞士
+  { name: '蛋白霜', parentcategories: '瑞士' },            // Meringue，梅林根 Gasparini 起源说（拉鲁斯式词条共识）
   // 比利时
   { name: '比利时华夫饼', parentcategories: '比利时' },
   // 荷兰
@@ -39,7 +39,7 @@ module.exports = [
   // 葡萄牙
   { name: '葡式蛋挞', parentcategories: '葡萄牙' },        // Pastel de nata 里斯本，共识
   // 西班牙
-  { name: '巴斯克蛋糕', parentcategories: '西班牙' },      // 巴斯克地区圣塞巴斯蒂安 La Viña，最广泛归西班牙（法国巴斯克区也有主张）
+  { name: '巴斯克蛋糕', parentcategories: '法国' },        // 拉鲁斯：gâteau basque 为法语区巴斯克特色点心（Ascain 推广）→ 法国；现代"巴斯克焦糖芝士蛋糕"出自西班牙圣塞巴斯蒂安 La Viña
   { name: '西班牙油条', parentcategories: '西班牙' },      // Churros，西/葡/中国起源说均有，最广泛归西班牙
   { name: '加泰罗尼亚布丁', parentcategories: '西班牙' },  // Crema Catalana
   // 英国
@@ -65,5 +65,8 @@ module.exports = [
   // 希腊
   { name: '芝士蛋糕', parentcategories: '希腊' },          // 起源古希腊（最广泛引用）；现代纽约式为美国
   // 土耳其
-  { name: '果仁蜜饼', parentcategories: '土耳其' },        // Baklava，奥斯曼起源说最广泛
+  { name: '果仁蜜饼', parentcategories: '土耳其' },        // Baklava，奥斯曼起源说最广泛（欧盟 2013 官方裁定 Gaziantep）
+  // 类别页按名匹配时新增的两个品类，补录进种子文件
+  { name: '千层蛋糕', parentcategories: '法国' },          // 法式 mille-crêpe，国内烘焙通称"法式千层"
+  { name: '泡芙', parentcategories: '法国' },              // 法式 choux 泡芙
 ];
