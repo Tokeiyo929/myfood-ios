@@ -5,7 +5,7 @@
 //   node scripts/seed-categories.js                           全量推送
 const DESSERTS = require('./europe-desserts');
 
-const BASE = 'https://myfood-worker.keiyokaze.workers.dev';
+const BASE = 'https://myfood.tuqingyu.xyz';
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
 const countriesArg = args.includes('--countries') ? args[args.indexOf('--countries') + 1] : '';
