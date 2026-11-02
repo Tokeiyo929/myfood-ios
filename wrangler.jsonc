@@ -5,6 +5,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "triggers": { "crons": ["0 4 * * *"] },
   "workers_dev": true,
+  "routes": [
+    { "pattern": "myfood.tuqingyu.xyz", "custom_domain": true }
+  ],
   "vars": {
     "COS_REGION": "ap-guangzhou",
     "COS_BUCKET": "picture-1308512221"
