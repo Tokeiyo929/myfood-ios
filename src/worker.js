@@ -3,7 +3,7 @@ import { neon } from "@neondatabase/serverless";
 
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
-  image: { max_dimension: 320, quality: 0.35, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, client_upload_timeout: 100000, max_upload_bytes: 20 * 1024 * 1024 },
+  image: { max_dimension: 1600, quality: 0.8, signed_url_expiry: 604800, upload_signed_url_expiry: 3600, upload_timeout: 90000, client_upload_timeout: 100000, max_upload_bytes: 20 * 1024 * 1024 },
   storage: { prefix: "myfood/", page_size: 1000, signature_expiry: 600, count_cache_ms: 10 * 60 * 1000 },
   tracking: { max_points: 500, days_limit: 60 },
   monitor: { host: "monitor.tencentcloudapi.com", service: "monitor", region: "ap-guangzhou", version: "2018-07-24", namespace: "QCE/COS", metric: "InternetTraffic", period: 86400, window: 86400, timeout: 10000 },
@@ -533,7 +533,7 @@ export default {
         const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) = to_char(now(), 'YYYY-MM-DD')" : ''}`;
         const totalRes = await sql.query(`SELECT COUNT(*) AS total ${base}`, params);
         const total = Number(totalRes[0].total);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
         const items = await Promise.all(rows.map(r => foodFromRow(env, r)));
         return json({ items, total });
       }
