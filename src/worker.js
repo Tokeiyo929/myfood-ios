@@ -439,6 +439,16 @@ async function initSchema(sql) {
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
   await sql`CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL)`;
+  await sql`CREATE TABLE IF NOT EXISTS quotes (
+    id SERIAL PRIMARY KEY,
+    text TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    client_key VARCHAR(64) NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`;
+  await sql`ALTER TABLE quotes ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
+  await sql`UPDATE quotes SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM quotes AS earlier WHERE earlier.client_key = quotes.client_key AND earlier.id < quotes.id)`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS quotes_client_key_unique ON quotes (client_key) WHERE client_key <> ''`;
   await sql`CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}')`;
   await sql`ALTER TABLE cleanup_log ADD COLUMN IF NOT EXISTS failed_keys TEXT[] NOT NULL DEFAULT '{}'`;
 }
@@ -709,6 +719,36 @@ export default {
         await ensureTrackTable(sql);
         const rows = await sql`SELECT to_char(recorded_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS points FROM track_points GROUP BY day ORDER BY day DESC LIMIT ${CONFIG.tracking.days_limit}`;
         return json({ days: rows });
+      }
+      if (path === "/api/quotes" && request.method === "GET") {
+        await ensureSchema(sql);
+        const rows = await sql`SELECT id, text, note, to_char(created_at, 'YYYY-MM-DD') AS day FROM quotes ORDER BY created_at DESC, id DESC LIMIT 500`;
+        return json({ items: rows, total: rows.length });
+      }
+      if (path === "/api/quotes" && request.method === "POST") {
+        const body = await request.json();
+        const text = typeof body?.text === "string" ? body.text.trim() : "";
+        const note = typeof body?.note === "string" ? body.note.trim() : "";
+        if (!text) return json({ error: "text required" }, 400);
+        if (text.length > 2000 || note.length > 500) return json({ error: "too long" }, 400);
+        const clientKey = typeof body?.client_key === "string" ? body.client_key.trim() : "";
+        if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
+        await ensureSchema(sql);
+        const rows = await sql`INSERT INTO quotes (text, note, client_key) VALUES (${text}, ${note}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        let newId = rows[0] ? rows[0].id : null;
+        if (newId === null && clientKey) {
+          const existing = await sql`SELECT id FROM quotes WHERE client_key = ${clientKey}`;
+          newId = existing[0] ? existing[0].id : null;
+        }
+        return json({ id: newId }, 201);
+      }
+      if (path.startsWith("/api/quotes/") && request.method === "DELETE") {
+        const id = Number(path.split("/").pop());
+        if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
+        await ensureSchema(sql);
+        const rows = await sql`DELETE FROM quotes WHERE id = ${id} RETURNING id`;
+        if (!rows.length) return json({ error: "not found" }, 404);
+        return json({ id });
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
