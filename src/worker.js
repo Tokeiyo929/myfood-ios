@@ -424,6 +424,29 @@ function worthItValue(value) {
 
 let schemaPromise;
 
+// 最新发版(供设置页检查更新):tag 形如 ipa-<run号>;GitHub API 结果缓存 10 分钟。
+// 匿名 GitHub API 限额 60 次/时且按 IP 计——Cloudflare 出口 IP 全平台共享,必然 403,
+// 所以必须带 GITHUB_TOKEN(secret);拉取失败时回退旧缓存,不让设置页整卡报错。
+let releaseCache = { at: 0, data: null };
+async function latestRelease(env) {
+  const now = Date.now();
+  if (releaseCache.data && now - releaseCache.at < 10 * 60 * 1000) return releaseCache.data;
+  try {
+    const headers = { "User-Agent": "myfood-worker" };
+    if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+    const res = await fetch("https://api.github.com/repos/Tokeiyo929/myfood-ios/releases/latest", { headers });
+    if (!res.ok) throw new Error(`github ${res.status}`);
+    const r = await res.json();
+    const m = /^ipa-(\d+)$/.exec(r.tag_name || "");
+    const data = { build: m ? Number(m[1]) : 0, tag: r.tag_name || "" };
+    releaseCache = { at: now, data };
+    return data;
+  } catch (e) {
+    if (releaseCache.data) return releaseCache.data; // 拉新失败时旧数据也比报错强
+    throw e;
+  }
+}
+
 async function initSchema(sql) {
   // 全部 DDL 合并为单条 DO 块:免费版 isolate 频繁回收,冷启动原来要 17 次串行 neon RTT
   // (单请求 5s+,详情页串行 3 个请求叠加成"加载很久"),合并后冷启动只花 1 次。
@@ -475,6 +498,9 @@ export default {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
       if (path === "/api/config") {
         return json({ pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors });
+      }
+      if (path === "/api/version") {
+        return json(await latestRelease(env));
       }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
