@@ -60,7 +60,8 @@ async function create(overrides) {
 test('config and version need no database; version is cached', async () => {
   remote = () => Response.json({ tag_name: 'ipa-123' });
   const config = await call('/api/config');
-  assert.equal(config.body.image.max_dimension, 1600);
+  assert.equal(config.body.image.max_dimension, 640);
+  assert.equal(config.body.image.quality, 0.5);
   assert.equal(config.body.preferences.good.value, '偏好吃');
   assert.deepEqual((await call('/api/version')).body, { build: 123, tag: 'ipa-123' });
   await call('/api/version');
