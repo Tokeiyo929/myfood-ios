@@ -150,6 +150,13 @@ const json = (v, status = 200) => new Response(JSON.stringify(v), {
   headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS },
 });
 
+// 轨迹按日查询的时区分钟偏移（±14h 界内），非法/缺省按 0（UTC）
+const clampTz = (raw) => {
+  const n = Number(raw ?? 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-840, Math.min(840, Math.round(n)));
+};
+
 async function cosSignedUrl(env, key) {
   const { host, authorization } = await cosAuthorization(env, "get", "/" + key, CONFIG.image.signed_url_expiry);
   return `https://${host}/${encodeURI(key)}?${authorization}`;
@@ -632,13 +639,16 @@ export default {
       if (path === "/api/tracks" && request.method === "GET") {
         const day = url.searchParams.get("day");
         if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: "day required (YYYY-MM-DD)" }, 400);
+        // 点存 UTC（GPX 模型），"属于哪天"由客户端本地时区推导：tz=本地相对 UTC 的分钟偏移（东八区=480），缺省 0 维持 UTC 切日
+        const tz = clampTz(url.searchParams.get("tz"));
         await ensureSchema(sql);
-        const rows = await sql`SELECT lat, lng, accuracy, EXTRACT(EPOCH FROM recorded_at) * 1000 AS ts FROM track_points WHERE recorded_at >= ${day + " 00:00:00"}::timestamp AND recorded_at < (${day + " 00:00:00"}::timestamp + interval '1 day') ORDER BY recorded_at ASC`;
+        const rows = await sql`SELECT lat, lng, accuracy, EXTRACT(EPOCH FROM recorded_at) * 1000 AS ts FROM track_points WHERE recorded_at >= (${day}::timestamp - interval '1 minute' * ${tz}) AND recorded_at < ((${day}::timestamp - interval '1 minute' * ${tz}) + interval '1 day') ORDER BY recorded_at ASC`;
         return json({ day, points: rows });
       }
       if (path === "/api/tracks/days" && request.method === "GET") {
+        const tz = clampTz(url.searchParams.get("tz"));
         await ensureSchema(sql);
-        const rows = await sql`SELECT to_char(recorded_at, 'YYYY-MM-DD') AS day, COUNT(*)::int AS points FROM track_points GROUP BY day ORDER BY day DESC LIMIT ${CONFIG.tracking.days_limit}`;
+        const rows = await sql`SELECT to_char(recorded_at + interval '1 minute' * ${tz}, 'YYYY-MM-DD') AS day, COUNT(*)::int AS points FROM track_points GROUP BY day ORDER BY day DESC LIMIT ${CONFIG.tracking.days_limit}`;
         return json({ days: rows });
       }
       if (path === "/api/quotes" && request.method === "GET") {

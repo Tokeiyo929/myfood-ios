@@ -253,6 +253,13 @@ test('track batches, sorted day read and day counts', async () => {
   for (const body of [{ points: [] }, { points: [null] }, { points: [{ lat: 91, lng: 1, ts: 1 }] }, { points: [{ lat: 1, lng: 1, ts: 1, acc: -1 }] }, { points: Array(501).fill(points[0]) }]) {
     assert.equal((await call('/api/tracks', 'POST', body)).status, 400);
   }
+  // tz 按客户端本地时区切日（GPX 模型：点存 UTC，日由消费端推导）；UTC+8 的 UTC 17:00 属于本地次日
+  const tzPoint = [{ lat: 2, lng: 2, ts: Date.UTC(2026, 10, 8, 17), acc: 5 }];
+  assert.equal((await call('/api/tracks', 'POST', { points: tzPoint })).body.inserted, 1);
+  assert.equal((await call('/api/tracks?day=2026-11-09&tz=480')).body.points.length, 3);
+  assert.equal((await call('/api/tracks?day=2026-11-09')).body.points.length, 2);
+  assert.equal((await call('/api/tracks?day=2026-11-09&tz=abc')).body.points.length, 2);
+  assert.deepEqual((await call('/api/tracks/days?tz=480')).body.days, [{ day: '2026-11-09', points: 3 }]);
 });
 
 test('quote create/list/delete and stable client_key', async () => {
