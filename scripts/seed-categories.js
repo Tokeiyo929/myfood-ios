@@ -13,6 +13,7 @@ const countriesArg = args.includes('--countries') ? args[args.indexOf('--countri
 const countries = countriesArg ? countriesArg.split(',').map(s => s.trim()).filter(Boolean) : null;
 const groups = {};
 DESSERTS.forEach(d => { (groups[d.parentcategories] = groups[d.parentcategories] || []).push(d); });
+const selectedCountries = Object.keys(groups).filter(country => !countries || countries.includes(country));
 
 async function main() {
   const existing = await (await fetch(`${BASE}/api/categories`)).json();
@@ -20,8 +21,7 @@ async function main() {
   (existing.items || []).forEach(it => { byName[it.name] = it.parentcategories; });
 
   let total = 0;
-  for (const country of Object.keys(groups)) {
-    if (countries && !countries.includes(country)) continue;
+  for (const country of selectedCountries) {
     const items = groups[country];
     const overwrite = items.filter(d => byName[d.name] && byName[d.name] !== d.parentcategories);
     console.log(`[seed] ${country}: ${items.length} 条` + (overwrite.length ? `，覆盖已存在: ${overwrite.map(d => `${d.name}(${byName[d.name]})`).join(' ')}` : ''));
@@ -36,7 +36,7 @@ async function main() {
     if (!res.ok) { console.error(`[seed] ${country} 失败`, res.status, body); process.exit(1); }
     console.log(`[seed] ${country} done`, body);
   }
-  console.log(`[seed] ${dry ? '(dry) ' : ''}共 ${total} 条 / ${Object.keys(countries ? groups : {}).filter(c => !countries || countries.includes(c)).length} 国`);
+  console.log(`[seed] ${dry ? '(dry) ' : ''}共 ${total} 条 / ${selectedCountries.length} 国`);
 }
 
 main().catch(e => { console.error(e); process.exit(1); });

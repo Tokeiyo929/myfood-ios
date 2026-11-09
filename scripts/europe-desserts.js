@@ -1,6 +1,6 @@
 // 欧洲各国代表甜品清单（categories 表种子数据）
 // name = categories.name（唯一），parentcategories = 国家名，必须与
-// miniprogram/map-package/mapdata/europe.js 的中文国家名完全一致才能在地图上涂色/分组。
+// iOS 的 europe.geojson.json 中 properties.name 完全一致才能在地图上涂色/分组。
 // 争议归属采用最广泛的说法，注释说明。
 module.exports = [
   // 意大利

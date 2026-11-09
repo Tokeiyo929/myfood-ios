@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "test": "node --experimental-vm-modules --test tests/*.test.mjs",
+    "db:migrate": "node scripts/migrate-db.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },
@@ -10,6 +12,7 @@
     "@neondatabase/serverless": "^1.0.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.15",
     "wrangler": "^4.0.0"
   }
 }
