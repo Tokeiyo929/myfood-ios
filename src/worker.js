@@ -425,32 +425,31 @@ function worthItValue(value) {
 let schemaPromise;
 
 async function initSchema(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '')`;
-  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
-  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]'`;
-  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS worth_it VARCHAR(4) NOT NULL DEFAULT ''`;
-  await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'price' AND data_type = 'numeric') THEN ALTER TABLE foods ALTER COLUMN price DROP DEFAULT; ALTER TABLE foods ALTER COLUMN price TYPE JSONB USING CASE WHEN price IS NULL THEN NULL ELSE jsonb_build_array(price) END; END IF; END $$`;
-  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]'`;
-  await sql`ALTER TABLE foods ADD COLUMN IF NOT EXISTS category_rank TEXT NOT NULL DEFAULT '{}'`;
-  await sql`DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'created_at') THEN UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]'; END IF; END $$;`;
-  await sql`ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count`;
-  await sql`ALTER TABLE foods DROP COLUMN IF EXISTS created_at`;
-  await sql`UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id)`;
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> ''`;
-  await sql`CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '')`;
-  await sql`CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL)`;
-  await sql`CREATE TABLE IF NOT EXISTS quotes (
-    id SERIAL PRIMARY KEY,
-    text TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT '',
-    client_key VARCHAR(64) NOT NULL DEFAULT '',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-  )`;
-  await sql`ALTER TABLE quotes ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT ''`;
-  await sql`UPDATE quotes SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM quotes AS earlier WHERE earlier.client_key = quotes.client_key AND earlier.id < quotes.id)`;
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS quotes_client_key_unique ON quotes (client_key) WHERE client_key <> ''`;
-  await sql`CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}')`;
-  await sql`ALTER TABLE cleanup_log ADD COLUMN IF NOT EXISTS failed_keys TEXT[] NOT NULL DEFAULT '{}'`;
+  // 全部 DDL 合并为单条 DO 块:免费版 isolate 频繁回收,冷启动原来要 17 次串行 neon RTT
+  // (单请求 5s+,详情页串行 3 个请求叠加成"加载很久"),合并后冷启动只花 1 次。
+  // 内部嵌套的迁移 DO 块用 $$,外层用 $schema$ 避免终止符冲突。
+  await sql`DO $schema$ BEGIN
+    CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '');
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT '';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS comment TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS worth_it VARCHAR(4) NOT NULL DEFAULT '';
+    DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'price' AND data_type = 'numeric') THEN ALTER TABLE foods ALTER COLUMN price DROP DEFAULT; ALTER TABLE foods ALTER COLUMN price TYPE JSONB USING CASE WHEN price IS NULL THEN NULL ELSE jsonb_build_array(price) END; END IF; END $$;
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS modify_at TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS category_rank TEXT NOT NULL DEFAULT '{}';
+    DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'foods' AND column_name = 'created_at') THEN UPDATE foods SET modify_at = jsonb_build_array(to_char(created_at, 'YYYY-MM-DD'))::text WHERE modify_at = '[]'; END IF; END $$;
+    ALTER TABLE foods DROP COLUMN IF EXISTS repurchase_count;
+    ALTER TABLE foods DROP COLUMN IF EXISTS created_at;
+    UPDATE foods AS food SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM foods AS earlier WHERE earlier.client_key = food.client_key AND earlier.id < food.id);
+    CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> '';
+    CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS quotes (id SERIAL PRIMARY KEY, text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_key VARCHAR(64) NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    ALTER TABLE quotes ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT '';
+    UPDATE quotes SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM quotes AS earlier WHERE earlier.client_key = quotes.client_key AND earlier.id < quotes.id);
+    CREATE UNIQUE INDEX IF NOT EXISTS quotes_client_key_unique ON quotes (client_key) WHERE client_key <> '';
+    CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}');
+    ALTER TABLE cleanup_log ADD COLUMN IF NOT EXISTS failed_keys TEXT[] NOT NULL DEFAULT '{}';
+  END $schema$`;
 }
 
 // ponytail: per-isolate schema init; use deployment migrations when schema changes become frequent.
@@ -541,10 +540,10 @@ export default {
         const params = [searchLike, searchLike, searchLike];
         if (category) params.push(category);
         const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) = to_char(now(), 'YYYY-MM-DD')" : ''}`;
-        const totalRes = await sql.query(`SELECT COUNT(*) AS total ${base}`, params);
-        const total = Number(totalRes[0].total);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
-        const items = await Promise.all(rows.map(r => foodFromRow(env, r)));
+        // COUNT 并进窗口函数:同一 WHERE 只打一次 neon(分页 total 取首行,空结果为 0);解构剔除避免 total 泄漏进 items
+        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const total = rows.length ? Number(rows[0].total) : 0;
+        const items = await Promise.all(rows.map(({ total: _, ...r }) => foodFromRow(env, r)));
         return json({ items, total });
       }
       if (path.startsWith("/api/foods/") && request.method === "GET") {
