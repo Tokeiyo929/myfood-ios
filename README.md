@@ -42,6 +42,7 @@ npm run db:migrate
 ## 保留的协议
 
 - `POST /api/foods` 与 `POST /api/quotes` 用稳定 `client_key` 幂等创建；空 key 允许独立记录。
+- `GET /api/quotes` 的 `day` 精确到分钟（`YYYY-MM-DD HH:MM`），`tz` 为本地相对 UTC 的分钟偏移（东八区 480，缺省 0）；created_at 始终存 UTC 全精度。
 - `POST/PATCH /api/foods` 的 `freshness` 只接受 `日清/短保/冻转鲜/长保` 或空串（未选择），省略时 POST 默认空、PATCH 保留原值；读接口始终返回该字段。
 - `PATCH /api/foods/:id` 的 `fields` 只更新提交字段；旧 `{comment: [...]}` 请求走同一实现。
 - 价格返回 `null` 或 `[原价, 折扣价]`，支持仅折扣价；worth_it 写 Bool/null、读 yes/no/空字符串。

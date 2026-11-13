@@ -659,8 +659,10 @@ export default {
         return json({ days: rows });
       }
       if (path === "/api/quotes" && request.method === "GET") {
+        // created_at 存 UTC 全精度，展示时刻由客户端时区推导：tz=本地相对 UTC 的分钟偏移（东八区=480），缺省 0 维持 UTC
+        const tz = clampTz(url.searchParams.get("tz"));
         await ensureSchema(sql);
-        const rows = await sql`SELECT id, text, note, to_char(created_at, 'YYYY-MM-DD') AS day FROM quotes ORDER BY created_at DESC, id DESC LIMIT 500`;
+        const rows = await sql`SELECT id, text, note, to_char(created_at + interval '1 minute' * ${tz}, 'YYYY-MM-DD HH24:MI') AS day FROM quotes ORDER BY created_at DESC, id DESC LIMIT 500`;
         return json({ items: rows, total: rows.length });
       }
       if (path === "/api/quotes" && request.method === "POST") {

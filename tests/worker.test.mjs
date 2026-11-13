@@ -284,7 +284,15 @@ test('quote create/list/delete and stable client_key', async () => {
   const list = (await call('/api/quotes')).body;
   assert.equal(list.total, 1);
   assert.equal(list.items[0].text, '摘抄中文🍰');
+  // day 带分钟且按客户端时区偏移：UTC 12:30 在东八区显示 20:30
+  await db.query("INSERT INTO quotes (text, created_at) VALUES ('时区摘抄', '2026-11-13 12:30+00')");
+  assert.match(list.items[0].day, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  const shifted = (await call('/api/quotes?tz=480')).body.items.find(q => q.text === '时区摘抄');
+  assert.equal(shifted.day, '2026-11-13 20:30');
+  const utc = (await call('/api/quotes')).body.items.find(q => q.text === '时区摘抄');
+  assert.equal(utc.day, '2026-11-13 12:30');
   assert.equal((await call(`/api/quotes/${first.body.id}`, 'DELETE')).status, 200);
+  assert.equal((await call(`/api/quotes/${utc.id}`, 'DELETE')).status, 200);
   assert.equal((await call('/api/quotes')).body.total, 0);
   assert.equal((await call('/api/quotes', 'POST', { text: 'x'.repeat(2001) })).status, 400);
 });
