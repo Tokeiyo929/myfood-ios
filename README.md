@@ -29,7 +29,7 @@ GitHub Actions 执行相同回归与打包检查，不执行数据库迁移或�
 
 ## 数据库升级
 
-新数据库首次业务请求用一个 DO 块创建当前结构；同一 isolate 共用初始化任务，失败后可重试。已运行 `dbdcab7` 的数据库结构兼容，本次不需要迁移。
+新数据库首次业务请求用一个 DO 块创建当前结构；同一 isolate 共用初始化任务，失败后可重试。`freshness` 是后加列，初始化时的幂等 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 会为已有库补齐（默认空串），无需单独迁移。
 
 旧库原来在请求中执行的升级已移到 `migrations/legacy.sql`。旧环境部署新版前，确认目标、备份，然后在维护环境通过 `DATABASE_URL` 执行：
 
@@ -42,6 +42,7 @@ npm run db:migrate
 ## 保留的协议
 
 - `POST /api/foods` 与 `POST /api/quotes` 用稳定 `client_key` 幂等创建；空 key 允许独立记录。
+- `POST/PATCH /api/foods` 的 `freshness` 只接受 `日清/短保/冻转鲜/长保` 或空串（未选择），省略时 POST 默认空、PATCH 保留原值；读接口始终返回该字段。
 - `PATCH /api/foods/:id` 的 `fields` 只更新提交字段；旧 `{comment: [...]}` 请求走同一实现。
 - 价格返回 `null` 或 `[原价, 折扣价]`，支持仅折扣价；worth_it 写 Bool/null、读 yes/no/空字符串。
 - modify_at 每天最多追加一次；复购为日期数减一；仅修改 category_rank 不追加日期。

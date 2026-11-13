@@ -48,7 +48,7 @@ async function call(path, method = 'GET', body, headers = {}) {
   return { status: response.status, body: response.status === 204 ? null : await response.json(), headers: response.headers };
 }
 function food(overrides = {}) {
-  return { name: '泡芙🍰', brand_name: '测试', price: [12.5, 9.9], categories: ['甜品'], ingredients: ['奶油', { name: '鸡蛋' }], flavors: [{ name: '甜', level: 50 }], preference: '推荐吃', worth_it: true, comment: ['第一条'], image_path: '', image_metadata: {}, client_key: 'test-food', ...overrides };
+  return { name: '泡芙🍰', brand_name: '测试', price: [12.5, 9.9], categories: ['甜品'], ingredients: ['奶油', { name: '鸡蛋' }], flavors: [{ name: '甜', level: 50 }], preference: '推荐吃', worth_it: true, freshness: '日清', comment: ['第一条'], image_path: '', image_metadata: {}, client_key: 'test-food', ...overrides };
 }
 async function create(overrides) {
   const result = await call('/api/foods', 'POST', food(overrides));
@@ -63,6 +63,7 @@ test('config and version need no database; version is cached', async () => {
   assert.equal(config.body.image.max_dimension, 640);
   assert.equal(config.body.image.quality, 0.5);
   assert.equal(config.body.preferences.good.value, '偏好吃');
+  assert.deepEqual(config.body.freshness, ['日清', '短保', '冻转鲜', '长保']);
   assert.deepEqual((await call('/api/version')).body, { build: 123, tag: 'ipa-123' });
   await call('/api/version');
   assert.equal(requests.length, 1);
@@ -98,6 +99,7 @@ test('food create/read, client_key idempotency and DELETE', async () => {
   assert.deepEqual(result.body.price, [12.5, 9.9]);
   assert.deepEqual(result.body.ingredients, ['奶油', { name: '鸡蛋' }]);
   assert.equal(result.body.worth_it, 'yes');
+  assert.equal(result.body.freshness, '日清');
   assert.equal(result.body.repurchase, 0);
   assert.equal(result.body.modify_at.length, 1);
   assert.equal((await call(`/api/foods/${id}`, 'DELETE')).status, 200);
@@ -114,11 +116,18 @@ test('partial PATCH and legacy comment PATCH preserve omitted fields', async () 
   assert.equal(result.preference, '推荐吃');
   assert.deepEqual(result.categories, ['甜品']);
   assert.deepEqual(result.comment, ['旧接口追加🍰']);
+  assert.equal(result.freshness, '日清');
   assert.equal(result.modify_at.length, 1);
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { worth_it: false, price: [null, 3] } })).status, 200);
   assert.equal((await call(`/api/foods/${id}`)).body.worth_it, 'no');
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { worth_it: null } })).status, 200);
   assert.equal((await call(`/api/foods/${id}`)).body.worth_it, '');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { freshness: '长保' } })).status, 200);
+  assert.equal((await call(`/api/foods/${id}`)).body.freshness, '长保');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { freshness: '' } })).status, 200);
+  assert.equal((await call(`/api/foods/${id}`)).body.freshness, '');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { freshness: null } })).status, 200);
+  assert.equal((await call(`/api/foods/${id}`)).body.freshness, '');
 });
 
 test('rank-only PATCH does not count as repurchase; other saves append today once', async () => {
@@ -150,6 +159,7 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   assert.deepEqual(page.body.items, []);
   const first = (await call('/api/foods?limit=1')).body.items[0];
   assert.equal(first.name, '泡芙🍰');
+  assert.equal(first.freshness, '日清');
   assert.equal('total' in first, false);
 });
 
@@ -171,7 +181,9 @@ test('bootstrap coalesces concurrent requests and does not migrate existing data
   const results = await Promise.all([call('/api/categories'), call('/api/ingredients'), call('/api/tracks/days')]);
   assert.ok(results.every(result => result.status === 200), JSON.stringify(errors));
   assert.equal(queries.filter(query => query.startsWith('DO $schema$')).length, 1);
-  assert.equal(queries.some(query => /ALTER TABLE|UPDATE foods|UPDATE quotes/.test(query)), false);
+  const schema = queries.find(query => query.startsWith('DO $schema$'));
+  assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS freshness/);
+  assert.equal(queries.some(query => /UPDATE foods|UPDATE quotes/.test(query)), false);
   app = await loadWorker(); // A new Cloudflare isolate against the same current database.
   assert.equal((await call('/api/foods')).status, 200);
   assert.equal(queries.filter(query => query.startsWith('DO $schema$')).length, 2);
@@ -203,6 +215,7 @@ test('explicit legacy migration preserves dates, prices and idempotency; rerun i
   const first = (await call('/api/foods/1')).body;
   assert.deepEqual(first.price, [12.5, null]);
   assert.deepEqual(first.modify_at, ['2020-01-01']);
+  assert.equal(first.freshness, '');
   assert.equal((await call('/api/foods/2')).body.price, null);
   assert.equal(await create({ client_key: 'duplicate' }), 1);
   assert.equal((await call('/api/quotes')).body.items[0].text, '旧摘抄');
@@ -233,9 +246,10 @@ for (const price of [-1, 'NaN', true, {}, [false, 2], [1, 2, 3]]) {
 
 test('invalid PATCH, IDs and request bodies never alter food', async () => {
   const id = await create();
-  for (const fields of [{}, { preference: 60 }, { categories: null }, { price: -1 }, { image_metadata: [] }, { category_rank: null }, { worth_it: 'yes' }, { name: null }]) {
+  for (const fields of [{}, { preference: 60 }, { categories: null }, { price: -1 }, { image_metadata: [] }, { category_rank: null }, { worth_it: 'yes' }, { freshness: '隔夜' }, { freshness: 1 }, { name: null }]) {
     assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields })).status, 400, JSON.stringify(fields));
   }
+  assert.equal((await call('/api/foods', 'POST', food({ freshness: '隔夜' }))).status, 400);
   assert.equal((await call(`/api/foods/${id}`)).body.name, '泡芙🍰');
   for (const suffix of ['0', '-1', 'x', '1.2']) assert.equal((await call(`/api/foods/${suffix}`)).status, 400);
   for (const path of ['/api/foods', '/api/categories', '/api/ingredients', '/api/quotes', '/api/tracks']) {
