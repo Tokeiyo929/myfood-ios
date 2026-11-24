@@ -154,10 +154,18 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   }
   assert.equal((await call('/api/foods?category=法国')).body.total, 1);
   assert.equal((await call('/api/foods?today=1')).body.total, 1);
+  assert.equal((await call('/api/foods?search=鸡蛋&category=法国&today=1')).body.total, 1);
+  let start = queries.length;
+  const missing = await call('/api/foods?search=不存在');
+  assert.deepEqual(missing.body, { items: [], total: 0 });
+  assert.equal(queries.length - start, 1);
   const page = await call('/api/foods?page=99&limit=1');
   assert.equal(page.body.total, 2);
   assert.deepEqual(page.body.items, []);
+  start = queries.length;
   const first = (await call('/api/foods?limit=1')).body.items[0];
+  assert.equal(queries.length - start, 1);
+  assert.doesNotMatch(queries[start], /ILIKE/i);
   assert.equal(first.name, '泡芙🍰');
   assert.equal(first.freshness, '日清');
   assert.equal('total' in first, false);

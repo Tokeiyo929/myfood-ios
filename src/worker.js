@@ -474,14 +474,24 @@ export default {
         const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || CONFIG.pagination.page_size, 1), CONFIG.pagination.max_page_size);
         const offset = (page - 1) * limit;
         await ensureSchema(sql);
-        const searchLike = `%${search}%`;
-        const catFilter = category ? ` AND categories::jsonb ?| ARRAY(SELECT name FROM categories WHERE parentcategories = $4)` : "";
-        const params = [searchLike, searchLike, searchLike];
-        if (category) params.push(category);
-        const base = `FROM foods WHERE (name ILIKE $1 OR brand_name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $3))${catFilter}${today ? " AND (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) = to_char(now(), 'YYYY-MM-DD')" : ''}`;
-        // Keep the common path at one query; a page beyond the end still needs its real total.
-        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY (modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1)) DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
-        const total = rows.length ? Number(rows[0].total) : Number((await sql.query(`SELECT COUNT(*) AS total ${base}`, params))[0].total);
+        const params = [];
+        const filters = [];
+        if (search) {
+          params.push(`%${search}%`);
+          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
+        }
+        if (category) {
+          params.push(category);
+          filters.push(`categories::jsonb ?| ARRAY(SELECT name FROM categories WHERE parentcategories = $${params.length})`);
+        }
+        const lastModified = "(modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1))";
+        if (today) filters.push(`${lastModified} = to_char(now(), 'YYYY-MM-DD')`);
+        const base = filters.length ? `FROM foods WHERE ${filters.join(" AND ")}` : "FROM foods";
+        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY ${lastModified} DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        let total = Number(rows[0]?.total ?? 0);
+        if (!rows.length && offset > 0) {
+          total = Number((await sql.query(`SELECT COUNT(*) AS total ${base}`, params))[0].total);
+        }
         const items = await Promise.all(rows.map(({ total: _, ...r }) => foodFromRow(env, r)));
         return json({ items, total });
       }
