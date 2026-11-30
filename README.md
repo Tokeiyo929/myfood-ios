@@ -52,6 +52,12 @@ npm run db:migrate
 - `/api/stats` 分别报告监控和 COS 错误；COS 列表缓存 10 分钟。清理重新列桶，记录成功和失败 key。
 - `/api/version` 缓存 10 分钟；刷新失败可返回已有缓存，没有旧缓存则报错。
 
+## YouTube Music remote catalog
+
+The music schema is defined in `migrations/music_tracks.sql`. It stores catalog metadata and remote media URLs only. The seed record uses Bilibili video `BV1d6Et6WE8E`. `GET /api/music/tracks` returns the catalog, and `GET /api/music/tracks/:bvid/stream` proxies a short-lived Bilibili DASH URL response. The iOS app uses the returned URLs and never packages the audio or video files.
+
+Run `npm run db:migrate` with the Neon `DATABASE_URL` before the first production request, then deploy the Worker with `npm run deploy`. The existing workflow only runs regression tests and Wrangler dry-run, so production deployment remains an explicit operation.
+
 已删除旧微信桥接页 `/h5pick` 和一次性写库入口 `/api/migrate-regions`，两者现在返回 404。
 
 种子数据维护：`node scripts/seed-categories.js --dry` 先查看计划；`--countries 法国,意大利` 选择国家。API 脚本按名称 upsert；直连 Neon 的 `seed-categories-db.js` 保留作网络受阻时的维护入口，连接从 `NEON_URL` 读取。
