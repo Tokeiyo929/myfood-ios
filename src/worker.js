@@ -404,6 +404,8 @@ async function initSchema(sql) {
     CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}');
     CREATE TABLE IF NOT EXISTS track_points (id BIGSERIAL PRIMARY KEY, lat DOUBLE PRECISION NOT NULL, lng DOUBLE PRECISION NOT NULL, accuracy DOUBLE PRECISION, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE INDEX IF NOT EXISTS track_points_day_idx ON track_points (recorded_at);
+    CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, duration_seconds) VALUES ('Bilibili remote track', '', '', 'https://www.bilibili.com/video/BV1d6Et6WE8E', 'BV1d6Et6WE8E', 38935396652, 'https://i0.hdslb.com/bfs/archive/867de4ade1db0354563a0177204fcf6080a283ae.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1d6Et6WE8E&cid=38935396652', '', 181) ON CONFLICT (bvid) DO NOTHING;
   END $schema$`;
 }
 
@@ -432,6 +434,27 @@ export default {
       }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
+      if (path === "/api/music/tracks" && request.method === "GET") {
+        await ensureSchema(sql);
+        const rows = await sql`SELECT id, title, artist, album, bilibili_url, bvid, page, cid, cover_url, audio_url, video_url, lyrics_url, subtitle_url, lyrics_text, duration_seconds FROM music_tracks ORDER BY id ASC`;
+        return json({ items: rows, total: rows.length });
+      }
+      const streamMatch = path.match(/^\/api\/music\/tracks\/([^/]+)\/stream$/);
+      if (streamMatch && request.method === "GET") {
+        const bvid = decodeURIComponent(streamMatch[1]);
+        await ensureSchema(sql);
+        const rows = await sql`SELECT bvid, cid, duration_seconds FROM music_tracks WHERE bvid = ${bvid} LIMIT 1`;
+        if (!rows.length || !rows[0].cid) return json({ error: "track stream metadata not found" }, 404);
+        const query = new URLSearchParams({ fnval: "16", fnver: "0", fourk: "1", bvid, cid: String(rows[0].cid) });
+        const upstream = await fetch("https://api.bilibili.com/x/player/playurl?" + query.toString(), { headers: { "User-Agent": "youtube-music-ios/1.0", Referer: "https://www.bilibili.com/" } });
+        if (!upstream.ok) return json({ error: "bilibili stream request failed" }, 502);
+        const payload = await upstream.json();
+        const dash = payload?.code === 0 ? payload.data?.dash : null;
+        const audio = dash?.audio?.[0];
+        const video = dash?.video?.[0];
+        if (!audio && !video) return json({ error: "bilibili stream unavailable" }, 502);
+        return json({ bvid, cid: rows[0].cid, duration_seconds: rows[0].duration_seconds, audio_url: audio?.baseUrl || audio?.base_url || "", video_url: video?.baseUrl || video?.base_url || "" });
+      }
       if (path === "/api/stats") {
         await ensureSchema(sql);
         const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, array_agg(image_path) FILTER (WHERE image_path <> '') AS image_paths, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;

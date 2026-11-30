@@ -71,6 +71,29 @@ test('config and version need no database; version is cached', async () => {
   assert.equal(queries.length, 0);
 });
 
+test('music catalog exposes remote Bilibili metadata without media blobs', async () => {
+  const result = await call('/api/music/tracks');
+  assert.equal(result.status, 200, JSON.stringify(errors));
+  assert.equal(result.body.items.length, 1);
+  const item = result.body.items[0];
+  assert.equal(item.bvid, 'BV1d6Et6WE8E');
+  assert.match(item.bilibili_url, /bilibili\.com\/video/);
+  assert.match(item.cover_url, /hdslb\.com/);
+  assert.equal(item.audio_url, '');
+  assert.equal(item.video_url, '');
+  assert.equal(item.lyrics_url, '');
+  assert.equal(item.subtitle_url.startsWith('https://'), true);
+});
+
+test('music stream endpoint returns signed Bilibili URLs without storing media', async () => {
+  remote = (url) => url.includes('/x/player/playurl') ? Response.json({ code: 0, data: { dash: { audio: [{ baseUrl: 'https://cdn.example/audio.m4s' }], video: [{ baseUrl: 'https://cdn.example/video.m4s' }] } } }) : new Response(null, { status: 404 });
+  const result = await call('/api/music/tracks/BV1d6Et6WE8E/stream');
+  assert.equal(result.status, 200, JSON.stringify(errors));
+  assert.equal(result.body.audio_url, 'https://cdn.example/audio.m4s');
+  assert.equal(result.body.video_url, 'https://cdn.example/video.m4s');
+  assert.ok(requests.some(item => item.url.includes('api.bilibili.com/x/player/playurl')));
+});
+
 test('version refresh retains stale cache only after a successful fetch', async () => {
   remote = () => new Response(null, { status: 403 });
   assert.equal((await call('/api/version')).status, 500);
