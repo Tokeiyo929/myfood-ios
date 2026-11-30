@@ -405,7 +405,7 @@ async function initSchema(sql) {
     CREATE TABLE IF NOT EXISTS track_points (id BIGSERIAL PRIMARY KEY, lat DOUBLE PRECISION NOT NULL, lng DOUBLE PRECISION NOT NULL, accuracy DOUBLE PRECISION, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE INDEX IF NOT EXISTS track_points_day_idx ON track_points (recorded_at);
     CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
-    INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, duration_seconds) VALUES ('Bilibili remote track', '', '', 'https://www.bilibili.com/video/BV1d6Et6WE8E', 'BV1d6Et6WE8E', 38935396652, 'https://i0.hdslb.com/bfs/archive/867de4ade1db0354563a0177204fcf6080a283ae.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1d6Et6WE8E&cid=38935396652', '', 181) ON CONFLICT (bvid) DO NOTHING;
+    INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, duration_seconds) VALUES ('金玉良缘 DJ 降调版', '守家老锤石', '国风大慢摇', 'https://www.bilibili.com/video/BV1d6Et6WE8E', 'BV1d6Et6WE8E', 38935396652, 'https://i0.hdslb.com/bfs/archive/867de4ade1db0354563a0177204fcf6080a283ae.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1d6Et6WE8E&cid=38935396652', E'[00:00.00]就算是天定的良缘\n[00:08.00]也会有辛苦\n[00:16.00]和错\n[00:24.00]都不必太在乎\n[00:32.00]为爱退让并不是输\n[00:40.00]抓紧你的手走过\n[00:48.00]我的朝朝暮暮', 181) ON CONFLICT (bvid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist, album = EXCLUDED.album, cover_url = EXCLUDED.cover_url, subtitle_url = EXCLUDED.subtitle_url, lyrics_text = EXCLUDED.lyrics_text, duration_seconds = EXCLUDED.duration_seconds, updated_at = now();
   END $schema$`;
 }
 
@@ -443,7 +443,7 @@ export default {
       if (streamMatch && request.method === "GET") {
         const bvid = decodeURIComponent(streamMatch[1]);
         await ensureSchema(sql);
-        const rows = await sql`SELECT bvid, cid, duration_seconds FROM music_tracks WHERE bvid = ${bvid} LIMIT 1`;
+        const rows = await sql`SELECT bvid, cid, duration_seconds, subtitle_url FROM music_tracks WHERE bvid = ${bvid} LIMIT 1`;
         if (!rows.length || !rows[0].cid) return json({ error: "track stream metadata not found" }, 404);
         const query = new URLSearchParams({ fnval: "16", fnver: "0", fourk: "1", bvid, cid: String(rows[0].cid) });
         const upstream = await fetch("https://api.bilibili.com/x/player/playurl?" + query.toString(), { headers: { "User-Agent": "youtube-music-ios/1.0", Referer: "https://www.bilibili.com/" } });
@@ -453,7 +453,7 @@ export default {
         const audio = dash?.audio?.[0];
         const video = dash?.video?.[0];
         if (!audio && !video) return json({ error: "bilibili stream unavailable" }, 502);
-        return json({ bvid, cid: rows[0].cid, duration_seconds: rows[0].duration_seconds, audio_url: audio?.baseUrl || audio?.base_url || "", video_url: video?.baseUrl || video?.base_url || "" });
+        return json({ bvid, cid: rows[0].cid, duration_seconds: rows[0].duration_seconds, audio_url: audio?.baseUrl || audio?.base_url || "", video_url: video?.baseUrl || video?.base_url || "", subtitle_url: rows[0].subtitle_url || "" });
       }
       if (path === "/api/stats") {
         await ensureSchema(sql);
