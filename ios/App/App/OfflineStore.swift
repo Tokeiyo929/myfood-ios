@@ -245,7 +245,7 @@ enum OfflineStore {
         return Array(records().values).sorted(by: sortRecords)
     }
 
-    // 本地搜索镜像服务端 ILIKE 字段：名称 / 品牌 / 原料名
+    // 本地搜索镜像服务端 ILIKE 字段：名称 / 品牌 / 原产国 / 制造商 / 原料名
     static func searchRecords(_ query: String) -> [[String: Any]] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let all = cachedRecords()
@@ -253,6 +253,8 @@ enum OfflineStore {
         return all.filter { r in
             if ((r["name"] as? String) ?? "").lowercased().contains(q) { return true }
             if ((r["brand_name"] as? String) ?? "").lowercased().contains(q) { return true }
+            if ((r["origin_country"] as? String) ?? "").lowercased().contains(q) { return true }
+            if ((r["manufacturer"] as? String) ?? "").lowercased().contains(q) { return true }
             if let ings = r["ingredients"] as? [[String: Any]],
                ings.contains(where: { (($0["name"] as? String) ?? "").lowercased().contains(q) }) { return true }
             return false

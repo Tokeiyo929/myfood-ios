@@ -18,6 +18,8 @@ final class DetailViewModel {
     // 表单态
     var name = ""
     var brandName = ""
+    var originCountry = ""
+    var manufacturer = ""
     var priceOrig = ""
     var priceDisc = ""
     var currentRepurchase = 0
@@ -123,6 +125,8 @@ final class DetailViewModel {
     private func fill(_ f: [String: Any]) {
         name = f["name"] as? String ?? ""
         brandName = f["brand_name"] as? String ?? ""
+        originCountry = f["origin_country"] as? String ?? ""
+        manufacturer = f["manufacturer"] as? String ?? ""
         let price = f["price"] as? [Any?]
         priceOrig = (price?.count ?? 0) > 0 ? num(price?[0]) : ""
         priceDisc = (price?.count ?? 0) > 1 ? num(price?[1]) : ""
@@ -293,6 +297,8 @@ final class DetailViewModel {
         let fields: [String: Any] = [
             "name": name.trimmingCharacters(in: .whitespaces),
             "brand_name": brandName.trimmingCharacters(in: .whitespaces),
+            "origin_country": originCountry.trimmingCharacters(in: .whitespaces),
+            "manufacturer": manufacturer.trimmingCharacters(in: .whitespaces),
             "price": price,
             "categories": selectedCategory.isEmpty ? [] : [selectedCategory],
             "ingredients": ingredients,
@@ -753,6 +759,8 @@ struct DetailView: View {
             }
             field("产品名称", text: $vm.name)
             field("品牌", text: $vm.brandName)
+            field("原产国(选填)", text: $vm.originCountry)
+            field("制造商(选填)", text: $vm.manufacturer)
             HStack(spacing: 8) {
                 field("原价", text: $vm.priceOrig, number: true)
                 field("折扣价(选填)", text: $vm.priceDisc, number: true)

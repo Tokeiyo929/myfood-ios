@@ -50,7 +50,8 @@ enum SyncDiff {
     // 参与 diff 的记录字段；modify_at/repurchase 是服务端派生（复购计数）、id/client_key 是身份，不比较
     static let foodDiffFields = ["name", "brand_name", "price", "categories", "ingredients",
                                  "flavors", "preference", "worth_it", "freshness", "comment",
-                                 "category_rank", "image_path", "image_metadata"]
+                                 "category_rank", "image_path", "image_metadata",
+                                 "origin_country", "manufacturer"]
 
     // MARK: 静默拉取远端存暂存（git fetch）；失败静默，保持现有 diff 状态
 
@@ -139,6 +140,9 @@ enum SyncDiff {
         }
         // freshness 是后加列：旧快照/旧缓存没有该 key，缺失按服务端默认空串归一，避免升级后全量误报"远端更新"
         if out["freshness"] == nil || out["freshness"] is NSNull { out["freshness"] = "" }
+        // origin_country/manufacturer 同为后加列，同归一规则
+        if out["origin_country"] == nil || out["origin_country"] is NSNull { out["origin_country"] = "" }
+        if out["manufacturer"] == nil || out["manufacturer"] is NSNull { out["manufacturer"] = "" }
         return out
     }
 
@@ -473,7 +477,8 @@ enum SyncDiff {
     static let fieldLabels = ["name": "名称", "brand_name": "品牌", "price": "价格", "categories": "类别",
                               "ingredients": "原料", "flavors": "味道", "preference": "偏好",
                               "worth_it": "值不值", "freshness": "新鲜度", "comment": "评论", "category_rank": "排名",
-                              "image_path": "图片", "image_metadata": "图片信息"]
+                              "image_path": "图片", "image_metadata": "图片信息",
+                              "origin_country": "原产国", "manufacturer": "制造商"]
 
     static func display(_ v: Any) -> String {
         func truncate(_ s: String) -> String { s.count > 80 ? String(s.prefix(80)) + "…" : s }

@@ -430,11 +430,11 @@ enum CoreRegression {
         let diffFoods = try await API.getAllFoods(limit: 50)
         let diffQuotes = (try await API.getQuotes())["items"] as! [[String: Any]]
         OfflineStore.mergeRecords(diffFoods) // 应用内 records 缓存始终保有上次同步的数据
-        // 升级兼容：旧 synced.json 没有后加的 freshness key，远端默认空串不得被误报成"远端更新"
+        // 升级兼容：旧 synced.json 没有后加列（freshness/origin_country/manufacturer），远端默认空串不得被误报成"远端更新"
         var legacyFoods: [String: Any] = [:]
         for r in diffFoods {
             var normalized = SyncDiff.normalizeFood(r)
-            normalized.removeValue(forKey: "freshness")
+            for key in ["freshness", "origin_country", "manufacturer"] { normalized.removeValue(forKey: key) }
             if let id = r["id"] as? Int { legacyFoods[String(id)] = normalized }
         }
         var legacyQuotes: [String: Any] = [:]
@@ -446,7 +446,7 @@ enum CoreRegression {
         SyncDiff.rebuildSnapshot(foods: diffFoods, quotes: diffQuotes)
         SyncDiff.stashRemote(foods: diffFoods, quotes: diffQuotes)
         report(!SyncDiff.compute().hasDiff, "快照初始化后本地与远端无差异")
-        report(SyncDiff.fieldLabels["freshness"] == "新鲜度", "冲突明细展示新鲜度中文名")
+        report(SyncDiff.fieldLabels["freshness"] == "新鲜度" && SyncDiff.fieldLabels["origin_country"] == "原产国" && SyncDiff.fieldLabels["manufacturer"] == "制造商", "冲突明细展示后加列中文名")
         if let idx = TestFixture.foods.firstIndex(where: { $0["id"] as? Int == 5 }) {
             TestFixture.foods[idx]["freshness"] = "长保"
         }
