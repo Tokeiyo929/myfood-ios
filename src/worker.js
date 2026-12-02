@@ -410,6 +410,9 @@ async function initSchema(sql) {
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS heading DOUBLE PRECISION;
     CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    -- Local playback count: the iOS app reports every on-device play; this is
+    -- how many times the user actually listened, not bilibili's view count.
+    ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS play_count INTEGER NOT NULL DEFAULT 0;
     -- Seed: the full catalog of one uploader, fetched by youtube-music-ios
     -- tests/fetch_space_catalog.py (upserts keep cold-start replays idempotent).
     INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, duration_seconds) VALUES
@@ -505,8 +508,17 @@ export default {
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/music/tracks" && request.method === "GET") {
         await ensureSchema(sql);
-        const rows = await sql`SELECT id, title, artist, album, bilibili_url, bvid, page, cid, cover_url, audio_url, video_url, lyrics_url, subtitle_url, lyrics_text, duration_seconds FROM music_tracks ORDER BY id ASC`;
+        const rows = await sql`SELECT id, title, artist, album, bilibili_url, bvid, page, cid, cover_url, audio_url, video_url, lyrics_url, subtitle_url, lyrics_text, duration_seconds, play_count FROM music_tracks ORDER BY id ASC`;
         return json({ items: rows, total: rows.length });
+      }
+      if (path === "/api/music/plays" && request.method === "POST") {
+        await ensureSchema(sql);
+        const body = await request.json().catch(() => null);
+        const bvid = typeof body?.bvid === "string" ? body.bvid : "";
+        if (!/^BV[0-9A-Za-z]+$/.test(bvid)) return json({ error: "invalid bvid" }, 400);
+        const rows = await sql`UPDATE music_tracks SET play_count = play_count + 1, updated_at = now() WHERE bvid = ${bvid} RETURNING bvid, play_count`;
+        if (!rows.length) return json({ error: "track not found" }, 404);
+        return json(rows[0]);
       }
       const streamMatch = path.match(/^\/api\/music\/tracks\/([^/]+)\/stream$/);
       if (streamMatch && request.method === "GET") {

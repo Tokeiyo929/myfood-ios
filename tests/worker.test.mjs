@@ -99,6 +99,27 @@ test('music stream endpoint returns signed Bilibili URLs without storing media',
   assert.ok(requests.some(item => item.url.includes('api.bilibili.com/x/player/playurl')));
 });
 
+test('local play counts: report increments, reads back, rejects junk', async () => {
+  const catalog = (await call('/api/music/tracks')).body.items[0];
+  assert.equal(catalog.play_count, 0, 'fresh seed starts at zero plays');
+
+  const first = await call('/api/music/plays', 'POST', { bvid: catalog.bvid });
+  assert.equal(first.status, 200, JSON.stringify(errors));
+  assert.equal(first.body.bvid, catalog.bvid);
+  assert.equal(first.body.play_count, 1);
+  // The user's own listening count accumulates across repeats.
+  await call('/api/music/plays', 'POST', { bvid: catalog.bvid });
+  const second = (await call('/api/music/tracks')).body.items.find(item => item.bvid === catalog.bvid);
+  assert.equal(second.play_count, 2, 'track list must expose the local tally');
+  // Other tracks stay untouched.
+  const others = (await call('/api/music/tracks')).body.items.filter(item => item.bvid !== catalog.bvid);
+  assert.ok(others.every(item => item.play_count === 0));
+
+  assert.equal((await call('/api/music/plays', 'POST', { bvid: 'not-a-bvid' })).status, 400);
+  assert.equal((await call('/api/music/plays', 'POST', {})).status, 400);
+  assert.equal((await call('/api/music/plays', 'POST', { bvid: 'BVzzzzzzzzzz' })).status, 404);
+});
+
 test('version refresh retains stale cache only after a successful fetch', async () => {
   remote = () => new Response(null, { status: 403 });
   assert.equal((await call('/api/version')).status, 500);
