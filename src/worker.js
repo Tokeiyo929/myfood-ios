@@ -394,16 +394,21 @@ async function latestRelease(env) {
 async function initSchema(sql) {
   // One round trip to initialize a fresh database; legacy upgrades live in migrations/.
   await sql`DO $schema$ BEGIN
-    CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '[]', worth_it VARCHAR(4) NOT NULL DEFAULT '', freshness VARCHAR(8) NOT NULL DEFAULT '', category_rank TEXT NOT NULL DEFAULT '{}');
+    CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '[]', worth_it VARCHAR(4) NOT NULL DEFAULT '', freshness VARCHAR(8) NOT NULL DEFAULT '', category_rank TEXT NOT NULL DEFAULT '{}', origin_country VARCHAR(255) NOT NULL DEFAULT '', manufacturer VARCHAR(255) NOT NULL DEFAULT '');
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS freshness VARCHAR(8) NOT NULL DEFAULT '';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS origin_country VARCHAR(255) NOT NULL DEFAULT '';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS manufacturer VARCHAR(255) NOT NULL DEFAULT '';
     CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> '';
     CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS quotes (id SERIAL PRIMARY KEY, text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_key VARCHAR(64) NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE UNIQUE INDEX IF NOT EXISTS quotes_client_key_unique ON quotes (client_key) WHERE client_key <> '';
     CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}');
-    CREATE TABLE IF NOT EXISTS track_points (id BIGSERIAL PRIMARY KEY, lat DOUBLE PRECISION NOT NULL, lng DOUBLE PRECISION NOT NULL, accuracy DOUBLE PRECISION, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS track_points (id BIGSERIAL PRIMARY KEY, lat DOUBLE PRECISION NOT NULL, lng DOUBLE PRECISION NOT NULL, accuracy DOUBLE PRECISION, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), altitude DOUBLE PRECISION, speed DOUBLE PRECISION, heading DOUBLE PRECISION);
     CREATE INDEX IF NOT EXISTS track_points_day_idx ON track_points (recorded_at);
+    ALTER TABLE track_points ADD COLUMN IF NOT EXISTS altitude DOUBLE PRECISION;
+    ALTER TABLE track_points ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION;
+    ALTER TABLE track_points ADD COLUMN IF NOT EXISTS heading DOUBLE PRECISION;
     CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
     INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, duration_seconds) VALUES ('金玉良缘 DJ 降调版', '守家老锤石', '国风大慢摇', 'https://www.bilibili.com/video/BV1d6Et6WE8E', 'BV1d6Et6WE8E', 38935396652, 'https://i0.hdslb.com/bfs/archive/867de4ade1db0354563a0177204fcf6080a283ae.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1d6Et6WE8E&cid=38935396652', E'[00:00.00]就算是天定的良缘\n[00:08.00]也会有辛苦\n[00:16.00]和错\n[00:24.00]都不必太在乎\n[00:32.00]为爱退让并不是输\n[00:40.00]抓紧你的手走过\n[00:48.00]我的朝朝暮暮', 181) ON CONFLICT (bvid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist, album = EXCLUDED.album, cover_url = EXCLUDED.cover_url, subtitle_url = EXCLUDED.subtitle_url, lyrics_text = EXCLUDED.lyrics_text, duration_seconds = EXCLUDED.duration_seconds, updated_at = now();
   END $schema$`;
@@ -501,7 +506,7 @@ export default {
         const filters = [];
         if (search) {
           params.push(`%${search}%`);
-          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
+          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
         }
         if (category) {
           params.push(category);
@@ -510,7 +515,7 @@ export default {
         const lastModified = "(modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1))";
         if (today) filters.push(`${lastModified} = to_char(now(), 'YYYY-MM-DD')`);
         const base = filters.length ? `FROM foods WHERE ${filters.join(" AND ")}` : "FROM foods";
-        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank ${base} ORDER BY ${lastModified} DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer ${base} ORDER BY ${lastModified} DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
         let total = Number(rows[0]?.total ?? 0);
         if (!rows.length && offset > 0) {
           total = Number((await sql.query(`SELECT COUNT(*) AS total ${base}`, params))[0].total);
@@ -522,7 +527,7 @@ export default {
         const id = Number(path.split("/").pop());
         if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         await ensureSchema(sql);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank FROM foods WHERE id = ${id}`, []);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer FROM foods WHERE id = ${id}`, []);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0]));
       }
@@ -586,14 +591,14 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (item.freshness != null && !FRESHNESS_VALUES.has(item.freshness)) return json({ error: "invalid freshness" }, 400);
-        if (["name", "brand_name", "image_path"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (["name", "brand_name", "image_path", "origin_country", "manufacturer"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
         const price = normalizePrice(item.price);
         if (price === undefined) return json({ error: "invalid price" }, 400);
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, freshness, modify_at, comment, image_path, image_metadata, client_key) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${worthItValue(item.worth_it)}, ${item.freshness ?? ""}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, freshness, modify_at, comment, image_path, image_metadata, client_key, origin_country, manufacturer) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${worthItValue(item.worth_it)}, ${item.freshness ?? ""}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}, ${item.origin_country || ""}, ${item.manufacturer || ""}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
@@ -608,7 +613,7 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         const f = item.fields !== undefined ? item.fields : { comment: item.comment };
         if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference !== undefined && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
-        if (["name", "brand_name", "image_path"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (["name", "brand_name", "image_path", "origin_country", "manufacturer"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] !== undefined && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
         if (f.image_metadata !== undefined && (!f.image_metadata || typeof f.image_metadata !== "object" || Array.isArray(f.image_metadata))) return json({ error: "invalid image metadata" }, 400);
         if (f.category_rank !== undefined && (!f.category_rank || typeof f.category_rank !== "object" || Array.isArray(f.category_rank))) return json({ error: "invalid category rank" }, 400);
@@ -622,6 +627,8 @@ export default {
         const columnValues = [
           ["name", f.name],
           ["brand_name", f.brand_name],
+          ["origin_country", f.origin_country],
+          ["manufacturer", f.manufacturer],
           ["price", price],
           ["categories", f.categories !== undefined ? JSON.stringify(f.categories) : undefined],
           ["ingredients", f.ingredients !== undefined ? JSON.stringify(f.ingredients) : undefined],
@@ -666,14 +673,18 @@ export default {
           const lat = Number(p.lat), lng = Number(p.lng), ts = Number(p.ts);
           if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(ts)) return json({ error: "invalid point" }, 400);
           if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return json({ error: "invalid coordinate" }, 400);
-          values.push("($" + idx + ", $" + (idx + 1) + ", $" + (idx + 2) + ", to_timestamp($" + (idx + 3) + " / 1000.0))");
+          values.push("($" + idx + ", $" + (idx + 1) + ", $" + (idx + 2) + ", to_timestamp($" + (idx + 3) + " / 1000.0), $" + (idx + 4) + ", $" + (idx + 5) + ", $" + (idx + 6) + ")");
           const accuracy = p.acc == null ? null : Number(p.acc);
           if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0)) return json({ error: "invalid accuracy" }, 400);
-          params.push(lat, lng, accuracy, ts);
-          idx += 4;
+          // 三个可选扩展字段：缺键（旧版 App/旧待传点）= NULL；非有限值宽松转 NULL 而非 400，避免单个坏点卡死上传队列
+          const alt = p.alt == null ? null : Number(p.alt);
+          const speed = p.speed == null ? null : Number(p.speed);
+          const heading = p.heading == null ? null : Number(p.heading);
+          params.push(lat, lng, accuracy, ts, Number.isFinite(alt) ? alt : null, Number.isFinite(speed) ? speed : null, Number.isFinite(heading) ? heading : null);
+          idx += 7;
         }
         await ensureSchema(sql);
-        await sql.query("INSERT INTO track_points (lat, lng, accuracy, recorded_at) VALUES " + values.join(", "), params);
+        await sql.query("INSERT INTO track_points (lat, lng, accuracy, recorded_at, altitude, speed, heading) VALUES " + values.join(", "), params);
         return json({ inserted: points.length });
       }
       if (path === "/api/tracks" && request.method === "GET") {

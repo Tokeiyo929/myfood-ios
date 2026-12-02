@@ -123,6 +123,8 @@ test('food create/read, client_key idempotency and DELETE', async () => {
   assert.deepEqual(result.body.ingredients, ['奶油', { name: '鸡蛋' }]);
   assert.equal(result.body.worth_it, 'yes');
   assert.equal(result.body.freshness, '日清');
+  assert.equal(result.body.origin_country, '');
+  assert.equal(result.body.manufacturer, '');
   assert.equal(result.body.repurchase, 0);
   assert.equal(result.body.modify_at.length, 1);
   assert.equal((await call(`/api/foods/${id}`, 'DELETE')).status, 200);
@@ -151,6 +153,12 @@ test('partial PATCH and legacy comment PATCH preserve omitted fields', async () 
   assert.equal((await call(`/api/foods/${id}`)).body.freshness, '');
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { freshness: null } })).status, 200);
   assert.equal((await call(`/api/foods/${id}`)).body.freshness, '');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: '日本', manufacturer: '明治株式会社' } })).status, 200);
+  assert.equal((await call(`/api/foods/${id}`)).body.origin_country, '日本');
+  assert.equal((await call(`/api/foods/${id}`)).body.manufacturer, '明治株式会社');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: '' } })).status, 200);
+  assert.equal((await call(`/api/foods/${id}`)).body.origin_country, '');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: 1 } })).status, 400);
 });
 
 test('rank-only PATCH does not count as repurchase; other saves append today once', async () => {
@@ -168,7 +176,7 @@ test('rank-only PATCH does not count as repurchase; other saves append today onc
 
 test('foods filters search strings/objects, region and today; pagination keeps total on empty page', async () => {
   await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] });
-  await create();
+  const id = await create();
   const old = await create({ name: '咸菜', client_key: 'other', categories: [] });
   await db.query('UPDATE foods SET modify_at = $1 WHERE id = $2', ['["2020-01-01"]', old]);
   for (const search of ['泡芙', '测试', '奶油', '鸡蛋']) {
@@ -192,6 +200,10 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   assert.equal(first.name, '泡芙🍰');
   assert.equal(first.freshness, '日清');
   assert.equal('total' in first, false);
+  await db.query('UPDATE foods SET manufacturer = $1 WHERE id = $2', ['明治', old]);
+  assert.equal((await call('/api/foods?search=明治')).body.total, 1);
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: '日本' } })).status, 200);
+  assert.equal((await call('/api/foods?search=日本')).body.total, 1);
 });
 
 test('categories and ingredients upsert, search and pagination', async () => {
@@ -214,6 +226,8 @@ test('bootstrap coalesces concurrent requests and does not migrate existing data
   assert.equal(queries.filter(query => query.startsWith('DO $schema$')).length, 1);
   const schema = queries.find(query => query.startsWith('DO $schema$'));
   assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS freshness/);
+  assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS origin_country/);
+  assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS manufacturer/);
   assert.equal(queries.some(query => /UPDATE foods|UPDATE quotes/.test(query)), false);
   app = await loadWorker(); // A new Cloudflare isolate against the same current database.
   assert.equal((await call('/api/foods')).status, 200);
