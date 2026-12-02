@@ -73,7 +73,7 @@ struct RootView: View {
             NavigationStack { QuotesView() }
                 .tabItem { Label("摘抄", systemImage: "text.quote") }
                 .tag(AppTab.quotes)
-            NavigationStack { SettingsView() }
+            NavigationStack(path: $app.settingsPath) { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
@@ -94,6 +94,7 @@ final class AppModel {
     var tab: AppTab = AutoTest.enabled ? .quotes : .history // 自测先打开无需配置依赖的摘抄页
     var historyPath: [Int] = [] // 历史 tab 导航栈（详情页）
     var daysPath: [TrackDestination] = [] // 轨迹 tab 导航栈（每日记录/某天）
+    var settingsPath: [String] = [] // 设置 tab 导航栈（时令蔬菜等二级页）
 
     let history = HistoryViewModel()
     let detail = DetailViewModel()

@@ -31,6 +31,8 @@
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		AA00000F00000000000000AAB /* china.geojson.json in Resources */ = {isa = PBXBuildFile; fileRef = AA00000F00000000000000AAA /* china.geojson.json */; };
+		AA00003200000000000000AAB /* SeasonalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00003200000000000000AAA /* SeasonalView.swift */; };
+		AA00003300000000000000AAB /* seasonal-crops.json in Resources */ = {isa = PBXBuildFile; fileRef = AA00003300000000000000AAA /* seasonal-crops.json */; };
 		AA00001000000000000000AAB /* europe.geojson.json in Resources */ = {isa = PBXBuildFile; fileRef = AA00001000000000000000AAA /* europe.geojson.json */; };
 /* End PBXBuildFile section */
 
@@ -57,6 +59,8 @@
 		AA00001100000000000000AAA /* SmokeTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTour.swift; sourceTree = "<group>"; };
 		AA00001200000000000000AAA /* AutoTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTest.swift; sourceTree = "<group>"; };
 		AA00000F00000000000000AAA /* china.geojson.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = china.geojson.json; sourceTree = "<group>"; };
+		AA00003200000000000000AAA /* SeasonalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeasonalView.swift; sourceTree = "<group>"; };
+		AA00003300000000000000AAA /* seasonal-crops.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = seasonal-crops.json; sourceTree = "<group>"; };
 		AA00001000000000000000AAA /* europe.geojson.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = europe.geojson.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -114,12 +118,14 @@
 				AA00002600000000000000AAA /* TrackViews.swift */,
 				AA00002700000000000000AAA /* SettingsView.swift */,
 				AA00002800000000000000AAA /* QuotesView.swift */,
+				AA00003200000000000000AAA /* SeasonalView.swift */,
 				AA00002900000000000000AAA /* SyncLog.swift */,
 				AA00003000000000000000AAA /* SyncDiff.swift */,
 				AA00001500000000000000AAA /* OfflineStore.swift */,
 				AA00001700000000000000AAA /* GCJConverter.swift */,
 				AA00000F00000000000000AAA /* china.geojson.json */,
 				AA00001000000000000000AAA /* europe.geojson.json */,
+				AA00003300000000000000AAA /* seasonal-crops.json */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -187,6 +193,7 @@
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */,
 				AA00000F00000000000000AAB /* china.geojson.json in Resources */,
 				AA00001000000000000000AAB /* europe.geojson.json in Resources */,
+				AA00003300000000000000AAB /* seasonal-crops.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -215,6 +222,7 @@
 				AA00002600000000000000AAB /* TrackViews.swift in Sources */,
 				AA00002700000000000000AAB /* SettingsView.swift in Sources */,
 				AA00002800000000000000AAB /* QuotesView.swift in Sources */,
+				AA00003200000000000000AAB /* SeasonalView.swift in Sources */,
 				AA00002900000000000000AAB /* SyncLog.swift in Sources */,
 				AA00003000000000000000AAB /* SyncDiff.swift in Sources */,
 				AA00001700000000000000AAB /* GCJConverter.swift in Sources */,

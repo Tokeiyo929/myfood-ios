@@ -93,6 +93,13 @@ enum SmokeTour {
         app.tab = .quotes
         try await waitUntil("摘抄加载") { app.quotes.loaded }
         try await shot("12-quotes")
+
+        // 13 时令蔬菜（设置二级页，静态数据无模型状态，等 push 转场完成再截）
+        app.tab = .settings
+        app.settingsPath = ["seasonal"]
+        try await Task.sleep(for: .milliseconds(400))
+        try await shot("13-seasonal")
+        app.settingsPath = []
     }
 
     @MainActor

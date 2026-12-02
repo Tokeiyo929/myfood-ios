@@ -152,6 +152,7 @@ struct SettingsView: View {
                 syncCard
                 logCard
                 versionCard
+                seasonalCard
                 Spacer()
             }
             .padding(20)
@@ -159,6 +160,7 @@ struct SettingsView: View {
         .background(Color(UIColor.systemBackground))
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: String.self) { _ in SeasonalView() }
         .onAppear {
             model.recompute()
             model.refreshLog() // 其他页的写操作回来时刷新状态
@@ -281,6 +283,25 @@ struct SettingsView: View {
         .padding(14)
         .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 12))
         .task { await model.checkVersion() }
+    }
+
+    // 时令蔬菜入口：静态参考数据，无需网络与配置
+    private var seasonalCard: some View {
+        NavigationLink(value: "seasonal") {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("时令蔬菜").font(.system(size: 15, weight: .bold))
+                    Text("本月本地当季收成一览").font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(UIColor.tertiaryLabel))
+            }
+            .padding(14)
+            .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
     }
 
     private var versionLine: String {
