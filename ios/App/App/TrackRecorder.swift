@@ -101,7 +101,13 @@ final class TrackRecorder: NSObject, @preconcurrency CLLocationManagerDelegate {
             if Calendar.current.isDateInToday(loc.timestamp) {
                 todayPoints.append((lat, lng))
             }
-            queue.append(["lat": lat, "lng": lng, "ts": now, "acc": loc.horizontalAccuracy])
+            // 扩展三列与 CSV 源头哨兵语义对齐：CLLocation 无效值（verticalAccuracy<0 / speed<0 / course<0）不带键，
+            // 缺键=未知，worker 存 NULL；altitude 0 是合法值不滤
+            var point: [String: Any] = ["lat": lat, "lng": lng, "ts": now, "acc": loc.horizontalAccuracy]
+            if loc.verticalAccuracy > 0 { point["alt"] = loc.altitude }
+            if loc.speed >= 0 { point["speed"] = loc.speed }
+            if loc.course >= 0 { point["heading"] = loc.course }
+            queue.append(point)
         }
         if queue.pending.count >= 10 { Task { await flush() } }
     }
