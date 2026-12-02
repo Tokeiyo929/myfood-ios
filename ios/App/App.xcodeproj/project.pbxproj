@@ -16,7 +16,6 @@
 		AA00002500000000000000AAB /* FoodMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002500000000000000AAA /* FoodMapView.swift */; };
 		AA00002600000000000000AAB /* TrackViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002600000000000000AAA /* TrackViews.swift */; };
 		AA00002700000000000000AAB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002700000000000000AAA /* SettingsView.swift */; };
-		AA00002800000000000000AAB /* QuotesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002800000000000000AAA /* QuotesView.swift */; };
 		AA00002900000000000000AAB /* SyncLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002900000000000000AAA /* SyncLog.swift */; };
 		AA00003000000000000000AAB /* SyncDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00003000000000000000AAA /* SyncDiff.swift */; };
 		AA00001400000000000000AAB /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001400000000000000AAA /* TestSupport.swift */; };
@@ -46,7 +45,6 @@
 		AA00002500000000000000AAA /* FoodMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodMapView.swift; sourceTree = "<group>"; };
 		AA00002600000000000000AAA /* TrackViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackViews.swift; sourceTree = "<group>"; };
 		AA00002700000000000000AAA /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		AA00002800000000000000AAA /* QuotesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotesView.swift; sourceTree = "<group>"; };
 		AA00002900000000000000AAA /* SyncLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncLog.swift; sourceTree = "<group>"; };
 		AA00003000000000000000AAA /* SyncDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDiff.swift; sourceTree = "<group>"; };
 		AA00001400000000000000AAA /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
@@ -117,7 +115,6 @@
 				AA00002500000000000000AAA /* FoodMapView.swift */,
 				AA00002600000000000000AAA /* TrackViews.swift */,
 				AA00002700000000000000AAA /* SettingsView.swift */,
-				AA00002800000000000000AAA /* QuotesView.swift */,
 				AA00003200000000000000AAA /* SeasonalView.swift */,
 				AA00002900000000000000AAA /* SyncLog.swift */,
 				AA00003000000000000000AAA /* SyncDiff.swift */,
@@ -221,7 +218,6 @@
 				AA00002500000000000000AAB /* FoodMapView.swift in Sources */,
 				AA00002600000000000000AAB /* TrackViews.swift in Sources */,
 				AA00002700000000000000AAB /* SettingsView.swift in Sources */,
-				AA00002800000000000000AAB /* QuotesView.swift in Sources */,
 				AA00003200000000000000AAB /* SeasonalView.swift in Sources */,
 				AA00002900000000000000AAB /* SyncLog.swift in Sources */,
 				AA00003000000000000000AAB /* SyncDiff.swift in Sources */,

@@ -7,7 +7,7 @@ import Foundation
 struct SyncLogEntry: Identifiable {
     let id: String      // 与 PendingMutation.uuid 同值（待上传项），同步引擎据此翻状态；在线直发项为随机 uuid
     let time: Date
-    let kind: String    // create | patch | delete | ingredient | quoteCreate | quoteDelete
+    let kind: String    // create | patch | delete | ingredient（quoteCreate/quoteDelete 为历史日志遗留）
     let target: String  // 记录名 / 原料名 / 「摘抄」
     let detail: String  // 变更摘要，如 换图 / 评论
     var status: String
@@ -19,8 +19,7 @@ struct SyncLogEntry: Identifiable {
         case "patch": return "修改"
         case "delete": return "删除"
         case "ingredient": return "原料"
-        case "quoteCreate": return "摘抄"
-        case "quoteDelete": return "删摘抄"
+        case "quoteCreate", "quoteDelete": return "摘抄" // 旧日志兼容
         case "conflict": return "冲突"
         default: return kind
         }

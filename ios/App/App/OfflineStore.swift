@@ -52,18 +52,6 @@ struct PendingMutation {
         m.name = name
         return m
     }
-    static func quoteCreate(record: [String: Any], clientKey: String, localId: Int) -> PendingMutation {
-        var m = PendingMutation(kind: "quoteCreate")
-        m.record = record
-        m.clientKey = clientKey
-        m.localId = localId
-        return m
-    }
-    static func quoteDelete(serverId: Int) -> PendingMutation {
-        var m = PendingMutation(kind: "quoteDelete")
-        m.serverId = serverId
-        return m
-    }
 
     var dict: [String: Any] {
         var d: [String: Any] = ["uuid": uuid, "kind": kind]
@@ -413,97 +401,12 @@ enum OfflineStore {
         return pendingList().count
     }
 
-    // MARK: 摘抄缓存
-
-    private static var quotesCache: [[String: Any]]?
-
-    private static func sortQuotes(_ a: [String: Any], _ b: [String: Any]) -> Bool {
-        let ia = a["id"] as? Int ?? 0
-        let ib = b["id"] as? Int ?? 0
-        if (ia < 0) != (ib < 0) { return ia < 0 } // 本地新档置顶
-        let da = a["day"] as? String ?? ""        // 服务端按创建时间倒序：日期倒序优先
-        let db = b["day"] as? String ?? ""
-        if da != db { return da > db }
-        return ia > ib
-    }
-
-    private static func quotes() -> [[String: Any]] {
-        if let quotesCache { return quotesCache }
-        let raw = loadJSONUnlocked(name: "quotes.json") as? [[String: Any]] ?? []
-        quotesCache = raw
-        return raw
-    }
-
-    private static func persistQuotes(_ list: [[String: Any]]) {
-        quotesCache = list
-        saveJSONUnlocked(list, name: "quotes.json")
-    }
-
-    static func rebuildQuotes(_ items: [[String: Any]]) {
-        lock.lock(); defer { lock.unlock() }
-        // 整表重建：保留本地未同步（负数 id）记录
-        let locals = quotes().filter { ($0["id"] as? Int ?? 0) < 0 }
-        persistQuotes((locals + items).sorted(by: sortQuotes))
-    }
-
-    static func mergeQuotes(_ items: [[String: Any]]) {
-        lock.lock(); defer { lock.unlock() }
-        var byId: [Int: [String: Any]] = [:]
-        quotes().forEach { q in byId[q["id"] as? Int ?? 0] = q }
-        items.forEach { q in if let id = q["id"] as? Int { byId[id] = q } }
-        persistQuotes(byId.values.sorted(by: sortQuotes))
-    }
-
-    static func upsertQuote(_ quote: [String: Any]) { mergeQuotes([quote]) }
-
-    static func quote(id: Int) -> [String: Any]? {
-        lock.lock(); defer { lock.unlock() }
-        return quotes().first { ($0["id"] as? Int) == id }
-    }
-
-    static func removeQuote(id: Int) { removeQuotes(ids: [id]) }
-
-    static func removeQuotes(ids: Set<Int>) {
-        guard !ids.isEmpty else { return }
-        lock.lock(); defer { lock.unlock() }
-        let all = quotes()
-        let kept = all.filter { quote in
-            guard let id = quote["id"] as? Int else { return true }
-            return !ids.contains(id)
-        }
-        guard kept.count != all.count else { return }
-        persistQuotes(kept)
-    }
-
-    static func cachedQuotes() -> [[String: Any]] {
-        lock.lock(); defer { lock.unlock() }
-        return quotes()
-    }
-
-    static func allocateLocalQuoteId() -> Int {
-        lock.lock(); defer { lock.unlock() }
-        let minId = quotes().compactMap { $0["id"] as? Int }.min() ?? 0
-        return min(minId, 0) - 1
-    }
-
-    // 本地未同步摘抄被离线删除：连同 create 队列项一并撤销；返回被撤销 uuid（SyncLog 用）
-    @discardableResult
-    static func cancelPendingQuoteCreate(clientKey: String) -> [String] {
-        lock.lock(); defer { lock.unlock() }
-        var list = pendingList()
-        let removed = list.filter { $0.kind == "quoteCreate" && $0.clientKey == clientKey }.map { $0.uuid }
-        list.removeAll { $0.kind == "quoteCreate" && $0.clientKey == clientKey }
-        savePendingUnlocked(list)
-        return removed
-    }
-
     // MARK: 测试辅助
 
     static func wipeAll() {
         flushIO() // 先把挂起的写盘落完，防止后台写入在清库后重新生成文件
         lock.lock(); defer { lock.unlock() }
         recordsCache = nil
-        quotesCache = []
         try? FileManager.default.removeItem(at: dirUnlocked())
         try? FileManager.default.createDirectory(at: dirUnlocked(), withIntermediateDirectories: true)
     }
@@ -625,23 +528,6 @@ enum SyncEngine {
             SyncDiff.snapshotRemoveFood(id: id)
         case "ingredient":
             _ = try await API.addIngredient(m.name ?? "")
-        case "quoteCreate":
-            let rec = m.record ?? [:]
-            let res = try await API.createQuote(text: rec["text"] as? String ?? "", note: rec["note"] as? String ?? "", clientKey: m.clientKey ?? "")
-            let sid = res["id"] as! Int
-            if let localId = m.localId {
-                var updated = rec
-                updated["id"] = sid
-                updated["day"] = OfflineStore.nowString() // 创建时刻到分钟；下次整表拉取会用服务端时间
-                OfflineStore.removeQuote(id: localId)
-                OfflineStore.upsertQuote(updated)
-                SyncDiff.snapshotUpsertQuote(updated)
-            }
-        case "quoteDelete":
-            guard let id = m.serverId else { throw APIError(message: "离线队列目标缺失") }
-            _ = try await API.deleteQuote(id)
-            OfflineStore.removeQuote(id: id)
-            SyncDiff.snapshotRemoveQuote(id: id)
         default:
             throw APIError(message: "未知离线操作：\(m.kind)")
         }

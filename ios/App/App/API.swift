@@ -132,20 +132,5 @@ enum API {
         return days
     }
 
-    // MARK: - 摘抄
-    static func getQuotes() async throws -> [String: Any] {
-        // 服务端 created_at 存 UTC；tz 让展示时刻按本机时区推导（与轨迹同模型）
-        let tz = TimeZone.current.secondsFromGMT() / 60
-        let r = try await request("/api/quotes?tz=\(tz)")
-        guard r["items"] is [[String: Any]] else { throw APIError(message: "摘抄列表格式无效") }
-        return r
-    }
-    static func createQuote(text: String, note: String, clientKey: String) async throws -> [String: Any] {
-        let result = try await request("/api/quotes", method: "POST", body: ["text": text, "note": note, "client_key": clientKey])
-        guard let id = result["id"] as? Int, id > 0 else { throw APIError(message: "服务器未返回摘抄 ID") }
-        return result
-    }
-    static func deleteQuote(_ id: Int) async throws -> [String: Any] {
-        try await request("/api/quotes/\(id)", method: "DELETE")
-    }
+    // MARK: - 摘抄 API 已随功能下线；worker 端点与数据留底，客户端不再调用
 }

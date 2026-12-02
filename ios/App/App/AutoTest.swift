@@ -226,14 +226,6 @@ enum AutoTest {
         detail.deleteCurrent()
         check(OfflineStore.record(id: -1) == nil && OfflineStore.pendingCount() == 0, "本地新档直接撤销创建并删除")
 
-        let localQuote: [String: Any] = ["id": -1, "text": "离线摘抄", "client_key": "local-quote"]
-        OfflineStore.upsertQuote(localQuote)
-        OfflineStore.enqueue(.quoteCreate(record: localQuote, clientKey: "local-quote", localId: -1))
-        let quotes = QuotesViewModel()
-        quotes.quotes = [localQuote]
-        quotes.delete(localQuote)
-        check(OfflineStore.quote(id: -1) == nil && OfflineStore.pendingCount() == 0, "本地摘抄直接撤销创建并删除")
-
         if let image {
             FixtureProtocol.handler = { request in
                 let response = try TestFixture.respond(request)

@@ -54,10 +54,8 @@ final class SettingsViewModel {
             syncStatus = "正在拉取远端数据…"
             let config = try await AppConfig.load()
             let foods = try await API.getAllFoods(limit: config.maxPageSize)
-            let quotes = try await API.getQuotes()
-            let quoteItems = quotes["items"] as? [[String: Any]] ?? []
-            SyncDiff.initializeSnapshotIfMissing(foods: foods, quotes: quoteItems)
-            SyncDiff.stashRemote(foods: foods, quotes: quoteItems)
+            SyncDiff.initializeSnapshotIfMissing(foods: foods)
+            SyncDiff.stashRemote(foods: foods)
             SyncDiff.lastStashAt = Date()
             let applied = SyncDiff.applyRemoteChanges()
             recompute()
@@ -102,13 +100,10 @@ final class SettingsViewModel {
         do { try await SyncEngine.drain() } catch { drainError = error }
         let config = try await AppConfig.load()
         let foods = try await API.getAllFoods(limit: config.maxPageSize)
-        let quotes = try await API.getQuotes()
-        let quoteItems = quotes["items"] as? [[String: Any]] ?? []
         let cats = try await API.getCategories()
         OfflineStore.rebuildRecords(foods)
         OfflineStore.saveCategories(cats["items"] as? [[String: Any]] ?? [])
-        OfflineStore.rebuildQuotes(quoteItems)
-        SyncDiff.rebuildSnapshot(foods: foods, quotes: quoteItems)
+        SyncDiff.rebuildSnapshot(foods: foods)
         SyncDiff.clearStash()
         RemoteImageModel.shared.clearCache() // 图片缓存一并作废，配合广播让可见图重拉
         NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)

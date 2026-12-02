@@ -92,19 +92,6 @@ enum TestFixture {
         AppConfig.shared = nil
     }
 
-    private static func respondQuotes(request: URLRequest, url: URL, method: String) throws -> (Int, Any) {
-        if url.path == "/api/quotes" && method == "GET" {
-            return (200, ["items": [
-                ["id": 501, "text": "山川是不卷收的画卷，行走其间，人便成了笔。", "note": "", "day": "2026-11-06"],
-                ["id": 502, "text": "把日子过成诗，一半烟火，一半清欢。凡事不必太执着，尽人事，安天命。人生的幸福，一半要争，一半要随。争，不是与他人争，而是与困苦抗争；随，不是随波逐流，而是知止而后安。", "note": "", "day": "2026-11-05"],
-                ["id": 503, "text": "唯有美食与爱不可辜负。", "note": "", "day": "2026-11-01"],
-            ], "total": 3])
-        }
-        if url.path == "/api/quotes" && method == "POST" { return (201, ["id": 501]) }
-        if url.path.hasPrefix("/api/quotes/") && method == "DELETE" { return (200, ["id": 5]) }
-        throw APIError(message: "测试端点未实现：\(method) \(url.path)")
-    }
-
     static func respond(_ request: URLRequest) throws -> (Int, Any) {
         lock.lock()
         defer { lock.unlock() }
@@ -113,10 +100,6 @@ enum TestFixture {
         print("[fixture] \(method) \(url.path)") // 请求追踪（进 smoke-console.txt）
         if url.path.hasPrefix("/myfood/"), method == "GET" {
             return (200, Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAIklEQVR4nGPUz/ZnIAUwkaSaYVQDcYCJSHVwMKqBGECyBgD7zAEJ8UHNGgAAAABJRU5ErkJggg==")!)
-        }
-        // 摘抄页在自测启动时自动加载，不计入请求计数断言
-        if url.path.hasPrefix("/api/quotes") {
-            return try respondQuotes(request: request, url: url, method: method)
         }
         requests.append(request)
         if url.path == "/api/config" { return (200, config) }
@@ -371,26 +354,12 @@ enum CoreRegression {
         let revived = TrackUploadQueue(persistent: true)
         report(revived.pending.count == 1 && (revived.pending[0]["lat"] as? Double) == 1.0, "轨迹待传点落盘可恢复")
 
-        // 摘抄离线队列：create 同步后换服务端 id；delete 排空（fixture 先恢复，覆盖此前的断网 handler）
-        OfflineStore.wipeAll()
-        FixtureProtocol.handler = TestFixture.respond
-        OfflineStore.enqueue(.quoteCreate(record: ["text": "山川湖海", "note": "", "client_key": "q1"], clientKey: "q1", localId: -1))
-        OfflineStore.upsertQuote(["id": -1, "text": "山川湖海", "note": "", "day": OfflineStore.todayString(), "client_key": "q1"])
-        try await SyncEngine.drain()
-        report(OfflineStore.quote(id: -1) == nil && OfflineStore.quote(id: 501)?["text"] as? String == "山川湖海", "摘抄离线建档同步后换服务端 id")
-        OfflineStore.enqueue(.quoteDelete(serverId: 501))
-        try await SyncEngine.drain()
-        report(OfflineStore.quote(id: 501) == nil && OfflineStore.pendingMutations().isEmpty, "摘抄删除同步后队列排空")
-        report(OfflineStore.cachedQuotes().isEmpty, "摘抄缓存同步后一致")
-
         report(API.imageUrl("myfood/photo.jpg")?.absoluteString == BASE_URL + "/myfood/photo.jpg"
                && API.imageUrl("/myfood/photo.jpg") == API.imageUrl("myfood/photo.jpg"), "图片相对路径统一解析")
         for response in [[String: Any](), ["id": -1], ["id": "1"]] {
             FixtureProtocol.handler = { _ in (200, response) }
             do { _ = try await API.submitFood([:]); report(false, "坏建档响应必须失败") }
             catch { report(true, "坏建档 ID 在 API 边界拒绝") }
-            do { _ = try await API.createQuote(text: "x", note: "", clientKey: "x"); report(false, "坏摘抄响应必须失败") }
-            catch { report(true, "坏摘抄 ID 在 API 边界拒绝") }
         }
 
         // 失败必须保留待传修改和原图；并发同步等待同一次排空完成。
@@ -418,7 +387,7 @@ enum CoreRegression {
                && OfflineStore.localImageData(imagePath) == nil, "并发同步完成换图上传后才清理原图")
 
         // 创建成功却缺 ID 时，不能把本地新档当成同步成功清掉。
-        OfflineStore.enqueue(.quoteCreate(record: ["text": "保留"], clientKey: "missing-id", localId: -2))
+        OfflineStore.enqueue(.create(record: ["name": "保留"], clientKey: "missing-id", localId: -2, localImage: nil))
         FixtureProtocol.handler = { _ in (200, [:]) }
         do { try await SyncEngine.drain(); report(false, "缺 ID 的同步必须失败") }
         catch { report(OfflineStore.pendingCount() == 1, "缺 ID 的同步保留待传创建") }
@@ -428,7 +397,6 @@ enum CoreRegression {
         OfflineStore.wipeAll()
         FixtureProtocol.handler = TestFixture.respond
         let diffFoods = try await API.getAllFoods(limit: 50)
-        let diffQuotes = (try await API.getQuotes())["items"] as! [[String: Any]]
         OfflineStore.mergeRecords(diffFoods) // 应用内 records 缓存始终保有上次同步的数据
         // 升级兼容：旧 synced.json 没有后加列（freshness/origin_country/manufacturer），远端默认空串不得被误报成"远端更新"
         var legacyFoods: [String: Any] = [:]
@@ -437,29 +405,27 @@ enum CoreRegression {
             for key in ["freshness", "origin_country", "manufacturer"] { normalized.removeValue(forKey: key) }
             if let id = r["id"] as? Int { legacyFoods[String(id)] = normalized }
         }
-        var legacyQuotes: [String: Any] = [:]
-        for q in diffQuotes { if let id = q["id"] as? Int { legacyQuotes[String(id)] = SyncDiff.normalizeQuote(q) } }
-        OfflineStore.saveJSONSync(["foods": legacyFoods, "quotes": legacyQuotes], name: "synced.json")
-        SyncDiff.stashRemote(foods: diffFoods, quotes: diffQuotes)
+        OfflineStore.saveJSONSync(["foods": legacyFoods], name: "synced.json")
+        SyncDiff.stashRemote(foods: diffFoods)
         report(!SyncDiff.compute().hasDiff, "旧快照缺 freshness 不误报远端更新")
         SyncDiff.clearStash()
-        SyncDiff.rebuildSnapshot(foods: diffFoods, quotes: diffQuotes)
-        SyncDiff.stashRemote(foods: diffFoods, quotes: diffQuotes)
+        SyncDiff.rebuildSnapshot(foods: diffFoods)
+        SyncDiff.stashRemote(foods: diffFoods)
         report(!SyncDiff.compute().hasDiff, "快照初始化后本地与远端无差异")
         report(SyncDiff.fieldLabels["freshness"] == "新鲜度" && SyncDiff.fieldLabels["origin_country"] == "原产国" && SyncDiff.fieldLabels["manufacturer"] == "制造商", "冲突明细展示后加列中文名")
         if let idx = TestFixture.foods.firstIndex(where: { $0["id"] as? Int == 5 }) {
             TestFixture.foods[idx]["freshness"] = "长保"
         }
-        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50))
         let freshnessState = SyncDiff.compute()
         report(freshnessState.remoteChangedIds == [5] && freshnessState.conflicts.isEmpty, "远端新鲜度变化计入 ↓")
         if let idx = TestFixture.foods.firstIndex(where: { $0["id"] as? Int == 5 }) {
             TestFixture.foods[idx]["freshness"] = "日清"
         }
-        SyncDiff.rebuildSnapshot(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.rebuildSnapshot(foods: try await API.getAllFoods(limit: 50))
         SyncDiff.clearStash()
         report(!SyncDiff.compute().hasDiff, "暂存缺失只代表远端未知，不误报全量删除")
-        SyncDiff.stashRemote(foods: diffFoods, quotes: diffQuotes)
+        SyncDiff.stashRemote(foods: diffFoods)
 
         // ↑ 本地待推送：patch 入队即计；远端未动不产生冲突
         OfflineStore.enqueue(.patch(serverId: 5, fields: ["comment": ["本地评论"]]))
@@ -470,7 +436,7 @@ enum CoreRegression {
         if let i = TestFixture.foods.firstIndex(where: { $0["id"] as? Int == 5 }) {
             TestFixture.foods[i]["comment"] = ["远端评论"]
         }
-        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50))
         state = SyncDiff.compute()
         report(state.remoteChangedIds == [5] && state.conflicts.count == 1
                && state.conflicts[0].fields.contains { $0.key == "comment" && $0.remote == "远端评论" },
@@ -479,32 +445,29 @@ enum CoreRegression {
         report(OfflineStore.pendingMutations().isEmpty
                && (OfflineStore.record(id: 5)?["comment"] as? [String]) == ["远端评论"],
                "采用远端版本：队列清空且本地记录更新")
-        SyncDiff.rebuildSnapshot(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.rebuildSnapshot(foods: try await API.getAllFoods(limit: 50))
         SyncDiff.clearStash()
         report(!SyncDiff.compute().hasDiff, "解决冲突并对齐快照后回到无差异")
 
         // 远端删除：快照有、拉取没有 → ↓；与无关本地改动互不干扰，应用后本地缓存同步删除
         OfflineStore.enqueue(.patch(serverId: 6, fields: ["comment": ["本地新评论"]]))
         TestFixture.foods.removeAll { $0["id"] as? Int == 7 || $0["id"] as? Int == 11 }
-        OfflineStore.mergeQuotes(diffQuotes)
-        let keptQuotes = diffQuotes.filter { $0["id"] as? Int == 503 }
-        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50), quotes: keptQuotes)
+        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50))
         state = SyncDiff.compute()
-        report(Set(state.remoteDeletedIds) == [7, 11] && Set(state.remoteQuoteDeletedIds) == [501, 502]
+        report(Set(state.remoteDeletedIds) == [7, 11]
                && state.conflicts.isEmpty && state.pendingCount == 1,
                "远端删除被检测且不与无关本地改动混淆")
         let applied = SyncDiff.applyRemoteChanges()
         OfflineStore.flushIO()
         let storedFoods = OfflineStore.loadJSON(name: "records.json") as? [String: [String: Any]]
-        let storedQuotes = OfflineStore.loadJSON(name: "quotes.json") as? [[String: Any]]
-        report(applied == 4 && storedFoods?["7"] == nil && storedFoods?["11"] == nil && storedFoods?["6"] != nil
-               && storedQuotes?.compactMap { $0["id"] as? Int } == [503], "食品和摘抄批量删除落盘并保留其他记录")
+        report(applied == 2 && storedFoods?["7"] == nil && storedFoods?["11"] == nil && storedFoods?["6"] != nil,
+               "批量删除落盘并保留其他记录")
 
         // 本地修改 + 远端已删 → 冲突；用本地转为重建（create 换新 client_key，不带图）
         if var rec8 = OfflineStore.record(id: 8) { rec8["comment"] = ["本地保存的评论"]; OfflineStore.upsertRecord(rec8) }
         OfflineStore.enqueue(.patch(serverId: 8, fields: ["comment": ["本地保存的评论"]]))
         TestFixture.foods.removeAll { $0["id"] as? Int == 8 }
-        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50))
         state = SyncDiff.compute()
         report(state.conflicts.count == 1 && state.conflicts[0].id == 8 && state.conflicts[0].remoteKind == "已删除",
                "本地修改遇远端删除产生冲突")
@@ -527,7 +490,7 @@ enum CoreRegression {
         }
         OfflineStore.enqueue(.delete(serverId: 9))
         OfflineStore.removeRecord(id: 9) // 镜像详情页：删除即移除本地
-        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50))
         state = SyncDiff.compute()
         report(state.conflicts.count == 1 && state.conflicts[0].id == 9
                && state.conflicts[0].localKind == "已删除" && state.conflicts[0].remoteKind == "有修改",
@@ -544,7 +507,7 @@ enum CoreRegression {
         if let i = TestFixture.foods.firstIndex(where: { $0["id"] as? Int == 10 }) {
             TestFixture.foods[i]["comment"] = ["远端优先"]
         }
-        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50), quotes: diffQuotes)
+        SyncDiff.stashRemote(foods: try await API.getAllFoods(limit: 50))
         state = SyncDiff.compute()
         report(state.conflicts.count == 1 && state.conflicts[0].id == 10, "本地与远端同改再次产生冲突")
         SyncDiff.resolve(state.conflicts[0], choice: .local)

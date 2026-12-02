@@ -3,7 +3,7 @@ import Foundation
 // ============ git 式同步 Diff 引擎 ============
 // 三方对比模型（对齐 git）：
 //   快照 synced.json = 上次同步完成时的远端状态（base）
-//   本地 records/quotes 缓存 + 离线队列 = 工作区（ours）
+//   本地 records 缓存 + 离线队列 = 工作区（ours）
 //   暂存 remote.json = 静默拉取的远端现状（theirs，只存不应用，等同 git fetch）
 // ↑pendingCount = 本地待推送；↓ = 远端新增/变化/删除；⚠ = 同一条记录两边都改（整条二选一解决）。
 // 数据量小（百级记录），全量拉取 + 快照对比即可获得精确语义（快照有、拉取没有 = 远端已删），无需服务端版本号。
@@ -15,7 +15,7 @@ struct SyncFieldDiff: Identifiable {
     var id: String { key }
 }
 
-// 记录级冲突（foods；摘抄只有建/删、无编辑，不产生冲突）
+// 记录级冲突（foods）
 struct FoodConflict: Identifiable {
     let id: Int                   // 服务端记录 id
     let name: String
@@ -28,13 +28,11 @@ struct SyncDiffState {
     var pendingCount = 0
     var remoteChangedIds: [Int] = []      // 远端新增或有变化的记录
     var remoteDeletedIds: [Int] = []      // 远端已删除的记录
-    var remoteQuoteIds: [Int] = []        // 远端新增摘抄
-    var remoteQuoteDeletedIds: [Int] = [] // 远端删除摘抄
     var conflicts: [FoodConflict] = []
 
     var conflictIds: Set<Int> { Set(conflicts.map(\.id)) }
     var remoteChangeCount: Int {
-        remoteChangedIds.count + remoteDeletedIds.count + remoteQuoteIds.count + remoteQuoteDeletedIds.count
+        remoteChangedIds.count + remoteDeletedIds.count
     }
     var hasDiff: Bool { pendingCount > 0 || remoteChangeCount > 0 || !conflicts.isEmpty }
 }
@@ -56,16 +54,14 @@ enum SyncDiff {
     // MARK: 静默拉取远端存暂存（git fetch）；失败静默，保持现有 diff 状态
 
     @discardableResult
-    static func fetchAndStash(force: Bool = false) async -> (foods: [[String: Any]], quotes: [[String: Any]])? {
+    static func fetchAndStash(force: Bool = false) async -> [[String: Any]]? {
         if !force, let last = lastStashAt, Date().timeIntervalSince(last) < stashMinInterval { return nil }
         guard let config = try? await AppConfig.load() else { return nil }
-        guard let foods = try? await API.getAllFoods(limit: config.maxPageSize),
-              let quotes = try? await API.getQuotes() else { return nil }
-        let quoteItems = quotes["items"] as? [[String: Any]] ?? []
-        initializeSnapshotIfMissing(foods: foods, quotes: quoteItems)
-        stashRemote(foods: foods, quotes: quoteItems)
+        guard let foods = try? await API.getAllFoods(limit: config.maxPageSize) else { return nil }
+        initializeSnapshotIfMissing(foods: foods)
+        stashRemote(foods: foods)
         lastStashAt = Date()
-        return (foods, quoteItems)
+        return foods
     }
 
     // MARK: 快照与暂存存取
@@ -73,18 +69,16 @@ enum SyncDiff {
     static func hasSnapshot() -> Bool { OfflineStore.loadJSON(name: snapshotFile) != nil }
 
     // 升级首启迁移：无快照时以当前远端为 base（在途修改仍由离线队列表示，一次性放弃对其的冲突检测）
-    static func initializeSnapshotIfMissing(foods: [[String: Any]], quotes: [[String: Any]]) {
+    static func initializeSnapshotIfMissing(foods: [[String: Any]]) {
         guard !hasSnapshot() else { return }
-        rebuildSnapshot(foods: foods, quotes: quotes)
+        rebuildSnapshot(foods: foods)
     }
 
     // 同步完成后以服务端真值重建快照；仍有未推送改动（待重试/冲突待解决）的记录保留旧基线，
     // 否则其冲突基线被覆盖，下次 compute 不再报 ⚠，drain 会静默推平本地改动
-    static func rebuildSnapshot(foods: [[String: Any]], quotes: [[String: Any]]) {
+    static func rebuildSnapshot(foods: [[String: Any]]) {
         let dirtyFoods = localDirtyFoodIds()
-        let dirtyQuotes = localDirtyQuoteIds()
         let prevFoods = snapshotFoods()
-        let prevQuotes = snapshotQuotes()
         var f: [String: Any] = [:]
         for r in foods {
             guard let id = r["id"] as? Int else { continue }
@@ -93,20 +87,12 @@ enum SyncDiff {
         for id in dirtyFoods where f[String(id)] == nil { // 远端已删但本地有未推送改动：保留旧基线，维持 ⚠ 可见
             if let prev = prevFoods[id] { f[String(id)] = prev }
         }
-        var q: [String: Any] = [:]
-        for r in quotes {
-            guard let id = r["id"] as? Int else { continue }
-            if dirtyQuotes.contains(id), let prev = prevQuotes[id] { q[String(id)] = prev } else { q[String(id)] = normalizeQuote(r) }
-        }
-        for id in dirtyQuotes where q[String(id)] == nil {
-            if let prev = prevQuotes[id] { q[String(id)] = prev }
-        }
-        saveSnapshot(foods: f, quotes: q)
+        saveSnapshot(foods: f)
     }
 
-    static func stashRemote(foods: [[String: Any]], quotes: [[String: Any]]) {
+    static func stashRemote(foods: [[String: Any]]) {
         // 同步写：runManualSync/compute 紧跟着同步读 stash，write-behind 会读到旧文件
-        OfflineStore.saveJSONSync(["time": Date().timeIntervalSince1970, "foods": foods, "quotes": quotes], name: stashFile)
+        OfflineStore.saveJSONSync(["time": Date().timeIntervalSince1970, "foods": foods], name: stashFile)
     }
 
     static func clearStash() {
@@ -143,12 +129,6 @@ enum SyncDiff {
         // origin_country/manufacturer 同为后加列，同归一规则
         if out["origin_country"] == nil || out["origin_country"] is NSNull { out["origin_country"] = "" }
         if out["manufacturer"] == nil || out["manufacturer"] is NSNull { out["manufacturer"] = "" }
-        return out
-    }
-
-    static func normalizeQuote(_ r: [String: Any]) -> [String: Any] {
-        var out: [String: Any] = [:]
-        for k in ["text", "note"] { if let v = r[k] { out[k] = v } }
         return out
     }
 
@@ -198,37 +178,15 @@ enum SyncDiff {
         Set(OfflineStore.pendingMutations().compactMap { $0.kind == "delete" ? $0.serverId : nil })
     }
 
-    // 摘抄的脏集：quoteCreate（本地负 id + client_key 映射）/ quoteDelete
-    static func localDirtyQuoteIds() -> Set<Int> {
-        var dirty: Set<Int> = []
-        var byKey: [String: Int] = [:]
-        for q in OfflineStore.cachedQuotes() {
-            if let k = q["client_key"] as? String, !k.isEmpty { byKey[k] = q["id"] as? Int ?? 0 }
-        }
-        for m in OfflineStore.pendingMutations() {
-            switch m.kind {
-            case "quoteCreate":
-                if let lid = m.localId { dirty.insert(lid) }
-                if let k = m.clientKey, let rid = byKey[k] { dirty.insert(rid) }
-            case "quoteDelete":
-                if let sid = m.serverId { dirty.insert(sid) }
-            default: break
-            }
-        }
-        return dirty
-    }
-
     // MARK: 三方对比
 
     static func compute() -> SyncDiffState {
         var st = SyncDiffState()
         st.pendingCount = OfflineStore.pendingCount()
         guard let stashRaw = OfflineStore.loadJSON(name: stashFile) as? [String: Any],
-              stashRaw["foods"] != nil || stashRaw["quotes"] != nil else { return st }
+              stashRaw["foods"] != nil else { return st }
         let stashFoods = stashRaw["foods"] as? [[String: Any]] ?? []
-        let stashQuotes = stashRaw["quotes"] as? [[String: Any]] ?? []
         let baseFoods = snapshotFoods()
-        let baseQuotes = snapshotQuotes()
         let remoteFoodsById = Dictionary(stashFoods.compactMap { r in (r["id"] as? Int).map { ($0, r) } },
                                          uniquingKeysWith: { _, n in n })
         let recordsById = Dictionary(OfflineStore.cachedRecords().compactMap { r in (r["id"] as? Int).map { ($0, r) } },
@@ -288,33 +246,8 @@ enum SyncDiff {
             ))
         }
 
-        let remoteQuotesById = Dictionary(stashQuotes.compactMap { r in (r["id"] as? Int).map { ($0, r) } },
-                                          uniquingKeysWith: { _, n in n })
-        let cachedQuotesById = Dictionary(OfflineStore.cachedQuotes().compactMap { q in (q["id"] as? Int).map { ($0, q) } },
-                                          uniquingKeysWith: { _, n in n })
-        var healedQuotes: [[String: Any]] = []
-        for r in stashQuotes {
-            guard let id = r["id"] as? Int else { continue }
-            let norm = normalizeQuote(r)
-            if let base = baseQuotes[id] {
-                if !recordEqual(norm, base) {
-                    // 同 foods 的三方判定：自己已同步的内容不误报
-                    if let local = cachedQuotesById[id], recordEqual(norm, normalizeQuote(local)) {
-                        healedQuotes.append(r)
-                    } else {
-                        st.remoteQuoteIds.append(id)
-                    }
-                }
-            } else if let local = cachedQuotesById[id], recordEqual(norm, normalizeQuote(local)) {
-                healedQuotes.append(r)
-            } else {
-                st.remoteQuoteIds.append(id) // 远端新增
-            }
-        }
-        for id in baseQuotes.keys where remoteQuotesById[id] == nil { st.remoteQuoteDeletedIds.append(id) }
         // 自愈批量落盘：每轮 compute 只做 1-2 次全量序列化写，替代逐条 N 次
         if !healedFoods.isEmpty { snapshotUpsertFoods(healedFoods) }
-        if !healedQuotes.isEmpty { snapshotUpsertQuotes(healedQuotes) }
         return st
     }
 
@@ -326,7 +259,6 @@ enum SyncDiff {
         let conflicted = st.conflictIds
         guard let stashRaw = OfflineStore.loadJSON(name: stashFile) as? [String: Any] else { return 0 }
         let stashFoods = stashRaw["foods"] as? [[String: Any]] ?? []
-        let stashQuotes = stashRaw["quotes"] as? [[String: Any]] ?? []
         var applied = 0
 
         let changedIds = Set(st.remoteChangedIds).subtracting(conflicted)
@@ -338,15 +270,6 @@ enum SyncDiff {
         let deletable = Set(st.remoteDeletedIds).subtracting(conflicted)
         OfflineStore.removeRecords(ids: deletable)
         applied += deletable.count
-
-        let quoteIds = Set(st.remoteQuoteIds)
-        let quoteRaw = stashQuotes.filter { r in
-            guard let id = r["id"] as? Int else { return false }
-            return quoteIds.contains(id)
-        }
-        if !quoteRaw.isEmpty { OfflineStore.mergeQuotes(quoteRaw); applied += quoteRaw.count }
-        OfflineStore.removeQuotes(ids: Set(st.remoteQuoteDeletedIds))
-        applied += st.remoteQuoteDeletedIds.count
         return applied
     }
 
@@ -415,7 +338,7 @@ enum SyncDiff {
         let raw = snapshotRaw()
         var foods = raw["foods"] as? [String: Any] ?? [:]
         foods[String(id)] = normalizeFood(rec)
-        saveSnapshot(foods: foods, quotes: raw["quotes"] as? [String: Any] ?? [:])
+        saveSnapshot(foods: foods)
     }
 
     // 批量版：compute() 自愈循环专用——一次全量读改写。逐条调用时每条都是
@@ -428,17 +351,7 @@ enum SyncDiff {
         for rec in recs {
             if let id = rec["id"] as? Int { foods[String(id)] = normalizeFood(rec) }
         }
-        saveSnapshot(foods: foods, quotes: raw["quotes"] as? [String: Any] ?? [:])
-    }
-
-    static func snapshotUpsertQuotes(_ quotes: [[String: Any]]) {
-        guard !quotes.isEmpty else { return }
-        let raw = snapshotRaw()
-        var q = raw["quotes"] as? [String: Any] ?? [:]
-        for quote in quotes {
-            if let id = quote["id"] as? Int { q[String(id)] = normalizeQuote(quote) }
-        }
-        saveSnapshot(foods: raw["foods"] as? [String: Any] ?? [:], quotes: q)
+        saveSnapshot(foods: foods)
     }
 
     static func snapshotPatchFood(id: Int, fields: [String: Any]) {
@@ -447,29 +360,14 @@ enum SyncDiff {
         var existing = foods[String(id)] as? [String: Any] ?? [:]
         for (k, v) in normalizeFood(fields) { existing[k] = v }
         foods[String(id)] = existing
-        saveSnapshot(foods: foods, quotes: raw["quotes"] as? [String: Any] ?? [:])
+        saveSnapshot(foods: foods)
     }
 
     static func snapshotRemoveFood(id: Int) {
         let raw = snapshotRaw()
         var foods = raw["foods"] as? [String: Any] ?? [:]
         foods.removeValue(forKey: String(id))
-        saveSnapshot(foods: foods, quotes: raw["quotes"] as? [String: Any] ?? [:])
-    }
-
-    static func snapshotUpsertQuote(_ quote: [String: Any]) {
-        guard let id = quote["id"] as? Int else { return }
-        let raw = snapshotRaw()
-        var quotes = raw["quotes"] as? [String: Any] ?? [:]
-        quotes[String(id)] = normalizeQuote(quote)
-        saveSnapshot(foods: raw["foods"] as? [String: Any] ?? [:], quotes: quotes)
-    }
-
-    static func snapshotRemoveQuote(id: Int) {
-        let raw = snapshotRaw()
-        var quotes = raw["quotes"] as? [String: Any] ?? [:]
-        quotes.removeValue(forKey: String(id))
-        saveSnapshot(foods: raw["foods"] as? [String: Any] ?? [:], quotes: quotes)
+        saveSnapshot(foods: foods)
     }
 
     // MARK: 展示
@@ -516,16 +414,8 @@ enum SyncDiff {
         return out
     }
 
-    private static func snapshotQuotes() -> [Int: [String: Any]] {
-        var out: [Int: [String: Any]] = [:]
-        for (k, v) in (snapshotRaw()["quotes"] as? [String: Any]) ?? [:] {
-            if let id = Int(k), let rec = v as? [String: Any] { out[id] = rec }
-        }
-        return out
-    }
-
-    private static func saveSnapshot(foods: [String: Any], quotes: [String: Any]) {
-        OfflineStore.saveJSONSync(["foods": foods, "quotes": quotes], name: snapshotFile)
+    private static func saveSnapshot(foods: [String: Any]) {
+        OfflineStore.saveJSONSync(["foods": foods], name: snapshotFile)
     }
 }
 

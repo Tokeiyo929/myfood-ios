@@ -1,7 +1,7 @@
 import SwiftUI
 
 // @main SwiftUI 生命周期（替代 AppDelegate/SceneDelegate/MainTabBarController）
-// tab 布局：0 地图 | 1 轨迹 | 2 历史(中心) | 3 摘抄 | 4 设置
+// tab 布局：0 地图 | 1 轨迹 | 2 历史(中心) | 3 设置
 @main
 @MainActor
 struct MyFoodApp: App {
@@ -34,7 +34,7 @@ struct MyFoodApp: App {
             // 收尾对账（对齐手动同步）：推送后重拉远端、以真值重建快照并清暂存。
             // 否则 stash 停在推送前，自己刚推的内容会被误报为"远端更新/远端删除"
             if let fresh = await SyncDiff.fetchAndStash(force: true) {
-                SyncDiff.rebuildSnapshot(foods: fresh.foods, quotes: fresh.quotes)
+                SyncDiff.rebuildSnapshot(foods: fresh)
                 SyncDiff.clearStash()
                 NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
             }
@@ -70,9 +70,6 @@ struct RootView: View {
             HistoryView()
                 .tabItem { Label("历史", systemImage: "clock") }
                 .tag(AppTab.history)
-            NavigationStack { QuotesView() }
-                .tabItem { Label("摘抄", systemImage: "text.quote") }
-                .tag(AppTab.quotes)
             NavigationStack(path: $app.settingsPath) { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(AppTab.settings)
@@ -82,7 +79,7 @@ struct RootView: View {
 }
 
 enum AppTab: Hashable {
-    case map, tracks, history, settings, quotes
+    case map, tracks, history, settings
 }
 
 // 全局状态容器：页面 ViewModel 挂这里，冒烟巡访据此驱动与断言（替代原 UIViewController 层级遍历）
@@ -91,7 +88,7 @@ enum AppTab: Hashable {
 final class AppModel {
     static let shared = AppModel()
 
-    var tab: AppTab = AutoTest.enabled ? .quotes : .history // 自测先打开无需配置依赖的摘抄页
+    var tab: AppTab = .history
     var historyPath: [Int] = [] // 历史 tab 导航栈（详情页）
     var daysPath: [TrackDestination] = [] // 轨迹 tab 导航栈（每日记录/某天）
     var settingsPath: [String] = [] // 设置 tab 导航栈（时令蔬菜等二级页）
@@ -102,5 +99,4 @@ final class AppModel {
     let tracks = TrackViewModel()
     let dayVM = TrackViewModel()
     let days = TrackDaysViewModel()
-    let quotes = QuotesViewModel()
 }
