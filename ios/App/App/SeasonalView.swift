@@ -50,30 +50,29 @@ struct SeasonalView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    // 月份横滑胶囊：默认当前月，选中实心主色（HIG：选中态用 accent 填充，未选中 outline）
+    // 月份胶囊固定两行（6 列）：12 个月全可见，默认当前月实心主色，
+    // 避免横滑条初始定位不到选中项（截图验收发现的瑕疵）
     private var monthBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(1...12, id: \.self) { m in
-                    let selected = m == month
-                    Button {
-                        month = m
-                    } label: {
-                        Text("\(monthNames[m - 1])月")
-                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Color.white : Theme.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(selected ? Theme.primary : Theme.primary.opacity(0.1), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(monthNames[m - 1])月")
-                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
+            ForEach(1...12, id: \.self) { m in
+                let selected = m == month
+                Button {
+                    month = m
+                } label: {
+                    Text("\(monthNames[m - 1])月")
+                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.white : Theme.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(selected ? Theme.primary : Theme.primary.opacity(0.1), in: Capsule())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(monthNames[m - 1])月")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .background(Color(UIColor.systemBackground))
     }
 
