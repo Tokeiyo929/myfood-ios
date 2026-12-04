@@ -1,6 +1,5 @@
 // MyFood Cloudflare Worker - API gateway
 import { neon } from "@neondatabase/serverless";
-import { createHash } from "node:crypto";
 
 const CONFIG = {
   pagination: { page_size: 10, ingredient_page_size: 200, max_page_size: 50, scroll_threshold: 160 },
@@ -368,64 +367,10 @@ function worthItValue(value) {
 
 let schemaPromise;
 
-// B 站搜索/详情代理的共用上游设施。搜索端点(search/type)有双重风控:
-// 必须 wbi 签名(w_rid=md5(有序query+mixin_key))且携带 buvid3/buvid4 cookie,
-// 缺任一都回 HTTP 412。buvid 由 x/frontend/finger/spi 免登录发放,wbi 密钥由
-// x/web-interface/nav 免登录发放(mixin_key 是 img_key+sub_key 按固定置换表
-// 重排后截 32 位,密钥每日轮换,缓存 1 小时)。MD5 用 node:crypto(worker 开了
-// nodejs_compat)。UA 用浏览器串——未知 UA 会被 B 站 API 拒绝(见 781/412 门禁)。
-const BILIBILI_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const WBI_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,63,52,59,56,62,34,54,22,6,57,20,11,25,21,44,36];
-let buvidCache = { at: 0, cookie: "" };
-let wbiCache = { at: 0, mixin: "" };
-
-async function bilibiliJson(url, cookie) {
-  const response = await fetch(url, { headers: { "User-Agent": BILIBILI_UA, Referer: "https://www.bilibili.com/", Origin: "https://www.bilibili.com", ...(cookie ? { Cookie: cookie } : {}) } });
-  if (!response.ok) throw new Error(`bilibili ${response.status}`);
-  const payload = await response.json();
-  if (payload?.code !== 0) throw new Error(`bilibili code ${payload?.code}`);
-  return payload.data;
-}
-
-async function buvidCookie() {
-  const now = Date.now();
-  if (buvidCache.cookie && now - buvidCache.at < 24 * 60 * 60 * 1000) return buvidCache.cookie;
-  const data = await bilibiliJson("https://api.bilibili.com/x/frontend/finger/spi");
-  const b3 = data?.b_3, b4 = data?.b_4;
-  if (typeof b3 !== "string" || !b3) throw new Error("bilibili spi unavailable");
-  buvidCache = { at: now, cookie: `buvid3=${b3}; buvid4=${b4}` };
-  return buvidCache.cookie;
-}
-
-async function wbiMixin() {
-  const now = Date.now();
-  if (wbiCache.mixin && now - wbiCache.at < 60 * 60 * 1000) return wbiCache.mixin;
-  const data = await bilibiliJson("https://api.bilibili.com/x/web-interface/nav");
-  const img = data?.wbi_img?.img_url, sub = data?.wbi_img?.sub_url;
-  if (typeof img !== "string" || typeof sub !== "string") throw new Error("bilibili nav unavailable");
-  const keys = (img.split("/").pop().split(".")[0] || "") + (sub.split("/").pop().split(".")[0] || "");
-  // 注意是全表 64 位置换后取结果前 32 字符,不是置换表的前 32 项——表无序,
-  // 两种写法会产生不同密钥导致 w_rid 校验失败。
-  wbiCache = { at: now, mixin: WBI_TAB.map(i => keys[i]).join("").slice(0, 32) };
-  return wbiCache.mixin;
-}
-
-// 搜索结果的 duration 是 "m:ss"(分钟不补零,可超 59,如 "118:8")或 "h:mm:ss"。
-function parseVideoDuration(text) {
-  const parts = String(text || "").split(":").map(n => Number.parseInt(n, 10));
-  if (!parts.length || parts.some(Number.isNaN) || parts.length > 3) return null;
-  return parts.reduce((acc, p) => acc * 60 + p, 0);
-}
-
-// 封面是协议相对路径 "//i0.hdslb.com/..."。
-function httpsCover(pic) {
-  if (typeof pic !== "string" || !pic) return "";
-  return pic.startsWith("//") ? "https:" + pic : pic;
-}
-
-function stripHighlight(title) {
-  return String(title || "").replace(/<\/?em[^>]*>/g, "");
-}
+// B 站搜索/详情不在 worker 代理:Cloudflare 出口 IP 被 B 站数据端点按 IP 门禁
+// 拒绝(HTTP 412,与 UA 无关——自定义 UA 实验过,nav/view/playurl 三点全挂),
+// 搜索与详情由 App 直连(设备家宽 IP 可过)。worker 只保留 playurl 解析流,
+// 它是 B 站对 CF 出口的白名单端点(生产已验证)。
 
 // 最新发版(供设置页检查更新):tag 形如 ipa-<run号>;GitHub API 结果缓存 10 分钟。
 // 匿名 GitHub API 限额 60 次/时且按 IP 计——Cloudflare 出口 IP 全平台共享,必然 403,
@@ -587,55 +532,13 @@ export default {
         if (!rows.length) return json({ error: "track not found" }, 404);
         return json(rows[0]);
       }
-      // 全局搜索:B 站视频搜索代理。上游风控要求 wbi 签名 + buvid cookie(见
-      // 顶部说明),缺一即 412。只回传 App 播放所需的字段并做净化:标题剥离
-      // <em> 高亮、封面补 https、时长解析成秒。非 BV 行(直播/课堂等)过滤掉。
-      if (path === "/api/music/search" && request.method === "GET") {
-        const keyword = (url.searchParams.get("keyword") || "").trim().slice(0, 80);
-        if (!keyword) return json({ error: "invalid keyword" }, 400);
-        let data;
-        try {
-          const cookie = await buvidCookie();
-          const mixin = await wbiMixin();
-          const params = new URLSearchParams({ keyword, search_type: "video", page: "1", wts: String(Math.floor(Date.now() / 1000)) });
-          const sorted = [...params.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
-          const wRid = createHash("md5").update(sorted + mixin).digest("hex");
-          data = await bilibiliJson(`https://api.bilibili.com/x/web-interface/search/type?${sorted}&w_rid=${wRid}`, cookie);
-        } catch (e) {
-          return json({ error: "bilibili search failed" }, 502);
-        }
-        const items = (Array.isArray(data?.result) ? data.result : [])
-          .filter(row => /^BV[0-9A-Za-z]+$/.test(row?.bvid || ""))
-          .slice(0, 30)
-          .map(row => ({ bvid: row.bvid, title: stripHighlight(row.title), author: row.author || "", duration_seconds: parseVideoDuration(row.duration), cover: httpsCover(row.pic), play: Number(row.play) || 0 }));
-        return json({ items, total: items.length });
-      }
-      // 视频详情:为搜索结果解析播放所需的 cid(搜索结果本身不带 cid)。
-      // pages 按序返回,App 端默认取第 1P。
-      if (path === "/api/music/view" && request.method === "GET") {
-        const bvid = url.searchParams.get("bvid") || "";
-        if (!/^BV[0-9A-Za-z]+$/.test(bvid)) return json({ error: "invalid bvid" }, 400);
-        let data;
-        try {
-          data = await bilibiliJson(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`);
-        } catch (e) {
-          return json({ error: "bilibili view failed" }, 502);
-        }
-        return json({
-          bvid: data.bvid,
-          title: stripHighlight(data.title),
-          author: data.owner?.name || "",
-          cover: httpsCover(data.pic),
-          duration_seconds: data.duration || null,
-          cid: data.cid || null,
-          pages: (Array.isArray(data.pages) ? data.pages : []).map(p => ({ page: p.page, cid: p.cid, title: stripHighlight(p.title || p.part || ""), duration_seconds: p.duration || null })),
-        });
-      }
+      // 搜索与详情由 App 直连 B 站(CF 出口被数据端点 412,见顶部说明);
+      // 流式解析仍走 worker,可选 ?cid= 让曲库之外的视频也能解析流——App 端
+      // 直接从 B 站 view 端点拿到 cid 后附在查询串里;库里存在该行时仍优先用
+      // 库里的元数据。
       const streamMatch = path.match(/^\/api\/music\/tracks\/([^/]+)\/stream$/);
       if (streamMatch && request.method === "GET") {
         const bvid = decodeURIComponent(streamMatch[1]);
-        // 可选 ?cid= 让曲库之外的视频也能解析流(搜索结果经 /api/music/view
-        // 拿到 cid 后走同一条流式链路);库里存在该行时仍优先用库里的元数据。
         const queryCid = url.searchParams.get("cid");
         const overrideCid = queryCid && /^\d{1,15}$/.test(queryCid) ? Number(queryCid) : null;
         await ensureSchema(sql);
