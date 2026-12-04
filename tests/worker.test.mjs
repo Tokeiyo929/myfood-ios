@@ -75,9 +75,9 @@ test('music catalog exposes remote Bilibili metadata without media blobs', async
   const result = await call('/api/music/tracks');
   assert.equal(result.status, 200, JSON.stringify(errors));
   // The embedded seed carries the full catalog of one Bilibili uploader
-  // (tests/fetch_space_catalog.py in youtube-music-ios); keep this count in
-  // sync when that catalog is regenerated.
-  assert.equal(result.body.items.length, 62);
+  // (tests/fetch_space_catalog.py in youtube-music-ios) plus manually added
+  // tracks; keep this count in sync when the seed changes.
+  assert.equal(result.body.items.length, 63);
   const item = result.body.items[0];
   assert.match(item.bvid, /^BV[0-9A-Za-z]{10}$/);
   assert.match(item.bilibili_url, new RegExp(`bilibili\\.com\\/video\\/${item.bvid}`));
@@ -277,7 +277,8 @@ test('explicit legacy migration preserves dates, prices and idempotency; rerun i
     INSERT INTO foods (name, price, ingredients, flavors, preference, created_at, client_key) VALUES ('旧记录', 12.5, '[]', '[]', '推荐吃', '2020-01-01', 'duplicate'), ('重复key但保留记录', NULL, '[]', '[]', '偏好吃', '2020-01-02', 'duplicate');
     CREATE TABLE quotes (id SERIAL PRIMARY KEY, text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now());
     INSERT INTO quotes (text) VALUES ('旧摘抄');
-    CREATE TABLE cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[]);`);
+    CREATE TABLE cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[]);
+    INSERT INTO cleanup_log (cos_count, db_count, orphan_count, deleted_keys) VALUES (1, 1, 0, '{}');`);
   await db.exec(legacyMigration);
   await db.exec(legacyMigration);
   const list = await call('/api/foods');
@@ -290,8 +291,8 @@ test('explicit legacy migration preserves dates, prices and idempotency; rerun i
   assert.equal((await call('/api/foods/2')).body.price, null);
   assert.equal(await create({ client_key: 'duplicate' }), 1);
   assert.equal((await call('/api/quotes')).body.items[0].text, '旧摘抄');
-  const log = (await db.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'cleanup_log'")).rows;
-  assert.ok(log.some(column => column.column_name === 'failed_keys'));
+  const log = (await db.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'cleanup_log'")).rows;
+  assert.equal(log.length, 0, 'legacy migration should drop the obsolete cleanup_log table');
   // Early JSONB writers stored empty arrays before normalizing them to SQL NULL.
   for (const price of ['[]', '[null,null]']) {
     await db.query('UPDATE foods SET price = $1 WHERE id = 1', [price]);
@@ -474,7 +475,7 @@ test('stats isolate external failures and cache paginated COS counts', async () 
   assert.equal((await call('/api/stats')).body.monitor_error, 'offline');
 });
 
-test('cleanup requires token, keeps referenced files and records each failed deletion', async () => {
+test('cleanup requires token, keeps referenced files and reports failed deletions', async () => {
   await create({ image_path: 'myfood/used.jpg' });
   assert.equal((await call('/api/cos-clean', 'POST')).status, 401);
   remote = (url, options) => {
@@ -489,9 +490,6 @@ test('cleanup requires token, keeps referenced files and records each failed del
   assert.equal(result.status, 200, JSON.stringify(errors));
   assert.deepEqual(result.body.deleted, ['myfood/orphan.jpg']);
   assert.deepEqual(result.body.failed, ['myfood/failed.jpg']);
-  const log = (await db.query('SELECT * FROM cleanup_log')).rows[0];
-  assert.equal(log.orphan_count, 2);
-  assert.deepEqual(log.failed_keys, ['myfood/failed.jpg']);
   assert.equal(requests.some(r => r.method === 'DELETE' && r.url.includes('used.jpg')), false);
 });
 

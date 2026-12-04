@@ -19,6 +19,5 @@ DO $schema$ BEGIN
   ALTER TABLE quotes ADD COLUMN IF NOT EXISTS client_key VARCHAR(64) NOT NULL DEFAULT '';
   UPDATE quotes SET client_key = '' WHERE client_key <> '' AND EXISTS (SELECT 1 FROM quotes AS earlier WHERE earlier.client_key = quotes.client_key AND earlier.id < quotes.id);
   CREATE UNIQUE INDEX IF NOT EXISTS quotes_client_key_unique ON quotes (client_key) WHERE client_key <> '';
-  CREATE TABLE IF NOT EXISTS cleanup_log (id SERIAL PRIMARY KEY, ran_at TIMESTAMPTZ DEFAULT now(), cos_count INT, db_count INT, orphan_count INT, deleted_keys TEXT[], failed_keys TEXT[] NOT NULL DEFAULT '{}');
-  ALTER TABLE cleanup_log ADD COLUMN IF NOT EXISTS failed_keys TEXT[] NOT NULL DEFAULT '{}';
+  DROP TABLE IF EXISTS cleanup_log;
 END $schema$;
