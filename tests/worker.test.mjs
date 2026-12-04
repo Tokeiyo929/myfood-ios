@@ -94,16 +94,6 @@ test('music catalog exposes remote Bilibili metadata without media blobs', async
   assert.equal(item.subtitle_url.startsWith('https://'), true);
 });
 
-test('music stream endpoint returns signed Bilibili URLs without storing media', async () => {
-  const catalog = (await call('/api/music/tracks')).body.items[0];
-  remote = (url) => url.includes('/x/player/playurl') ? Response.json({ code: 0, data: { dash: { audio: [{ baseUrl: 'https://cdn.example/audio.m4s' }], video: [{ baseUrl: 'https://cdn.example/video.m4s' }] } } }) : new Response(null, { status: 404 });
-  const result = await call(`/api/music/tracks/${catalog.bvid}/stream`);
-  assert.equal(result.status, 200, JSON.stringify(errors));
-  assert.equal(result.body.audio_url, 'https://cdn.example/audio.m4s');
-  assert.equal(result.body.video_url, 'https://cdn.example/video.m4s');
-  assert.ok(requests.some(item => item.url.includes('api.bilibili.com/x/player/playurl')));
-});
-
 test('local play counts: report increments, reads back, rejects junk', async () => {
   const catalog = (await call('/api/music/tracks')).body.items[0];
   assert.equal(catalog.play_count, 0, 'fresh seed starts at zero plays');
@@ -123,24 +113,6 @@ test('local play counts: report increments, reads back, rejects junk', async () 
   assert.equal((await call('/api/music/plays', 'POST', { bvid: 'not-a-bvid' })).status, 400);
   assert.equal((await call('/api/music/plays', 'POST', {})).status, 400);
   assert.equal((await call('/api/music/plays', 'POST', { bvid: 'BVzzzzzzzzzz' })).status, 404);
-});
-
-test('music stream accepts off-catalog videos via cid override', async () => {
-  remote = (url) => url.includes('/x/player/playurl') ? Response.json({ code: 0, data: { dash: { audio: [{ baseUrl: 'https://cdn.example/a.m4s' }], video: [{ baseUrl: 'https://cdn.example/v.m4s' }] } } }) : new Response(null, { status: 404 });
-  // Search and view moved to the app (Bilibili 412s Cloudflare egress on data
-  // endpoints); the app fetches its own cid and passes it as an override.
-  const off = await call('/api/music/tracks/BV1notindb/stream?cid=44024401116');
-  assert.equal(off.status, 200, JSON.stringify(errors));
-  assert.equal(off.body.cid, 44024401116);
-  assert.equal(off.body.duration_seconds, null, 'off-catalog rows carry no seeded duration');
-  assert.ok(requests.find(item => item.url.includes('cid=44024401116')));
-  // Catalog rows keep their own cid even when an override is passed.
-  const catalog = (await call('/api/music/tracks')).body.items[0];
-  const same = await call(`/api/music/tracks/${catalog.bvid}/stream?cid=1`);
-  assert.equal(same.body.cid, catalog.cid);
-  assert.equal(same.body.duration_seconds, catalog.duration_seconds);
-  // No row and no override keeps the old 404 contract.
-  assert.equal((await call('/api/music/tracks/BV1notindb/stream')).status, 404);
 });
 
 test('version refresh retains stale cache only after a successful fetch', async () => {

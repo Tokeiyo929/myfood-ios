@@ -367,10 +367,12 @@ function worthItValue(value) {
 
 let schemaPromise;
 
-// B 站搜索/详情不在 worker 代理:Cloudflare 出口 IP 被 B 站数据端点按 IP 门禁
-// 拒绝(HTTP 412,与 UA 无关——自定义 UA 实验过,nav/view/playurl 三点全挂),
-// 搜索与详情由 App 直连(设备家宽 IP 可过)。worker 只保留 playurl 解析流,
-// 它是 B 站对 CF 出口的白名单端点(生产已验证)。
+// B 站交互全部由 App 直连:Cloudflare 出口 IP 被 B 站数据面按 IP 门禁拒绝
+// (HTTP 412,与 UA 无关——自定义 UA 与浏览器 UA 都实验过;nav/view/search/
+// playurl 四点全挂,playurl 于 2026-12-04 起也纳入门禁)。App 设备家宽 IP
+// 可过 search(wbi 签名+自造 buvid)/pagelist/playurl 匿名链路;view 端点对
+// 匿名也 412,由同族的 player/pagelist 替代。worker 的 music 面只剩曲库与
+// 播放计数。
 
 // 最新发版(供设置页检查更新):tag 形如 ipa-<run号>;GitHub API 结果缓存 10 分钟。
 // 匿名 GitHub API 限额 60 次/时且按 IP 计——Cloudflare 出口 IP 全平台共享,必然 403,
@@ -532,30 +534,9 @@ export default {
         if (!rows.length) return json({ error: "track not found" }, 404);
         return json(rows[0]);
       }
-      // 搜索与详情由 App 直连 B 站(CF 出口被数据端点 412,见顶部说明);
-      // 流式解析仍走 worker,可选 ?cid= 让曲库之外的视频也能解析流——App 端
-      // 直接从 B 站 view 端点拿到 cid 后附在查询串里;库里存在该行时仍优先用
-      // 库里的元数据。
-      const streamMatch = path.match(/^\/api\/music\/tracks\/([^/]+)\/stream$/);
-      if (streamMatch && request.method === "GET") {
-        const bvid = decodeURIComponent(streamMatch[1]);
-        const queryCid = url.searchParams.get("cid");
-        const overrideCid = queryCid && /^\d{1,15}$/.test(queryCid) ? Number(queryCid) : null;
-        await ensureSchema(sql);
-        const rows = await sql`SELECT bvid, cid, duration_seconds, subtitle_url FROM music_tracks WHERE bvid = ${bvid} LIMIT 1`;
-        const rowCid = rows.length ? rows[0].cid : null;
-        const cid = rowCid || overrideCid;
-        if (!cid) return json({ error: "track stream metadata not found" }, 404);
-        const query = new URLSearchParams({ fnval: "16", fnver: "0", fourk: "1", bvid, cid: String(cid) });
-        const upstream = await fetch("https://api.bilibili.com/x/player/playurl?" + query.toString(), { headers: { "User-Agent": "youtube-music-ios/1.0", Referer: "https://www.bilibili.com/" } });
-        if (!upstream.ok) return json({ error: "bilibili stream request failed" }, 502);
-        const payload = await upstream.json();
-        const dash = payload?.code === 0 ? payload.data?.dash : null;
-        const audio = dash?.audio?.[0];
-        const video = dash?.video?.[0];
-        if (!audio && !video) return json({ error: "bilibili stream unavailable" }, 502);
-        return json({ bvid, cid, duration_seconds: rows.length ? rows[0].duration_seconds : null, audio_url: audio?.baseUrl || audio?.base_url || "", video_url: video?.baseUrl || video?.base_url || "", subtitle_url: rows.length ? rows[0].subtitle_url || "" : "" });
-      }
+      // B 站搜索/详情/流解析全部由 App 直连(见顶部说明:CF 出口被数据面
+      // 整体 412,playurl 也于同日纳入门禁);worker 的 music 面只剩曲库与
+      // 播放计数。
       if (path === "/api/stats") {
         await ensureSchema(sql);
         const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, array_agg(image_path) FILTER (WHERE image_path <> '') AS image_paths, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;
