@@ -25,7 +25,12 @@ async function loadWorker() {
     fetch: async (url, options = {}) => { requests.push({ url: String(url), ...options }); return remote(String(url), options); },
   });
   const module = new SourceTextModule(source, { context });
-  await module.link(() => new SyntheticModule(['neon'], function () { this.setExport('neon', () => sql); }, { context }));
+  // The worker imports node:crypto for the Bilibili wbi MD5 signature; route
+  // that specifier to the real host crypto so signature assertions can mirror
+  // it, and keep the neon stub for the database shim.
+  await module.link(specifier => specifier === 'node:crypto'
+    ? new SyntheticModule(['createHash'], function () { this.setExport('createHash', createHash); }, { context })
+    : new SyntheticModule(['neon'], function () { this.setExport('neon', () => sql); }, { context }));
   await module.evaluate();
   return module.namespace.default;
 }
@@ -118,6 +123,78 @@ test('local play counts: report increments, reads back, rejects junk', async () 
   assert.equal((await call('/api/music/plays', 'POST', { bvid: 'not-a-bvid' })).status, 400);
   assert.equal((await call('/api/music/plays', 'POST', {})).status, 400);
   assert.equal((await call('/api/music/plays', 'POST', { bvid: 'BVzzzzzzzzzz' })).status, 404);
+});
+
+test('music search proxies wbi-signed Bilibili results with normalized fields', async () => {
+  // Frozen clock pins the signed query; the w_rid/mixin constants below are
+  // precomputed from the public algorithm for the mocked nav keys, so a typo
+  // in the worker's permutation table fails this test instead of production.
+  now = 1700000000000;
+  // Missing keyword never reaches Bilibili.
+  assert.equal((await call('/api/music/search')).status, 400);
+  assert.equal(requests.length, 0);
+  remote = (url) => {
+    if (url.includes('/x/frontend/finger/spi')) return Response.json({ code: 0, data: { b_3: 'buvid-3', b_4: 'buvid-4' } });
+    if (url.includes('/x/web-interface/nav')) return Response.json({ code: 0, data: { wbi_img: { img_url: 'https://i0.hdslb.com/bfs/wbi/7214906d9f0a4b32a7fcf4b5950d90ac.png', sub_url: 'https://i0.hdslb.com/bfs/wbi/493e9c9cfc8d43bfa69b8a1f9e0b57bd.png' } } });
+    if (url.includes('/x/web-interface/search/type')) return Response.json({ code: 0, data: { result: [
+      { bvid: 'BV1abc', title: '<em class="keyword">歌</em>名', author: 'UP主', duration: '4:6', pic: '//i2.hdslb.com/bfs/a.jpg', play: 123 },
+      { bvid: 'BV1def', title: '纯文本', author: '', duration: '1:2:3', pic: 'https://i0.hdslb.com/bfs/b.jpg', play: 0 },
+      { title: '直播间', duration: 'x', pic: '' },
+    ] } });
+    return new Response(null, { status: 404 });
+  };
+  const result = await call('/api/music/search?keyword=' + encodeURIComponent('歌 名'));
+  assert.equal(result.status, 200, JSON.stringify(errors));
+  assert.equal(result.body.total, 2, 'rows without a bvid (live rooms etc.) drop out');
+  assert.deepEqual(result.body.items[0], { bvid: 'BV1abc', title: '歌名', author: 'UP主', duration_seconds: 246, cover: 'https://i2.hdslb.com/bfs/a.jpg', play: 123 });
+  assert.equal(result.body.items[1].duration_seconds, 3723, 'h:mm:ss durations parse fully');
+  const search = requests.find(item => item.url.includes('/x/web-interface/search/type'));
+  assert.ok(search, 'search request reached Bilibili');
+  assert.equal(search.headers.Cookie, 'buvid3=buvid-3; buvid4=buvid-4', 'search must ride the buvid cookie');
+  assert.match(search.url, /wts=1700000000/);
+  const signed = 'keyword=%E6%AD%8C%20%E5%90%8D&page=1&search_type=video&wts=1700000000';
+  assert.ok(search.url.includes('w_rid=0012b1a48e5de93175127ca03affdf23'), `w_rid must be md5(${signed}+mixin), got ${search.url}`);
+  // spi + nav results are cached per isolate: the second search skips both.
+  await call('/api/music/search?keyword=again');
+  assert.equal(requests.filter(item => item.url.includes('/x/frontend/finger/spi')).length, 1);
+  assert.equal(requests.filter(item => item.url.includes('/x/web-interface/nav')).length, 1);
+  // An hour later the wbi keys refetch (they rotate daily upstream).
+  now += 60 * 60 * 1000;
+  await call('/api/music/search?keyword=again');
+  assert.equal(requests.filter(item => item.url.includes('/x/web-interface/nav')).length, 2);
+  // Upstream failure degrades to 502 rather than crashing the handler.
+  remote = (url) => url.includes('/x/web-interface/search/type') ? new Response(null, { status: 412 }) : Response.json({ code: 0, data: {} });
+  assert.equal((await call('/api/music/search?keyword=x')).status, 502);
+});
+
+test('music view resolves playback cid and pages for off-catalog videos', async () => {
+  remote = (url) => url.includes('/x/web-interface/view') ? Response.json({ code: 0, data: { bvid: 'BV1abc', title: '标题', owner: { name: 'UP' }, pic: '//i0.hdslb.com/x.jpg', duration: 246, cid: 999, pages: [{ page: 1, cid: 999, part: '第一P', duration: 246 }, { page: 2, cid: 1000, part: '第二P', duration: 120 }] } }) : new Response(null, { status: 404 });
+  const ok = await call('/api/music/view?bvid=BV1abc');
+  assert.equal(ok.status, 200, JSON.stringify(errors));
+  assert.equal(ok.body.cid, 999);
+  assert.equal(ok.body.author, 'UP');
+  assert.equal(ok.body.cover, 'https://i0.hdslb.com/x.jpg');
+  assert.deepEqual(ok.body.pages[1], { page: 2, cid: 1000, title: '第二P', duration_seconds: 120 });
+  assert.equal((await call('/api/music/view?bvid=nope')).status, 400);
+  remote = () => new Response(null, { status: 503 });
+  assert.equal((await call('/api/music/view?bvid=BV1abc')).status, 502);
+});
+
+test('music stream accepts off-catalog videos via cid override', async () => {
+  remote = (url) => url.includes('/x/player/playurl') ? Response.json({ code: 0, data: { dash: { audio: [{ baseUrl: 'https://cdn.example/a.m4s' }], video: [{ baseUrl: 'https://cdn.example/v.m4s' }] } } }) : new Response(null, { status: 404 });
+  // A search result has no catalog row: the view-resolved cid overrides.
+  const off = await call('/api/music/tracks/BV1notindb/stream?cid=44024401116');
+  assert.equal(off.status, 200, JSON.stringify(errors));
+  assert.equal(off.body.cid, 44024401116);
+  assert.equal(off.body.duration_seconds, null, 'off-catalog rows carry no seeded duration');
+  assert.ok(requests.find(item => item.url.includes('cid=44024401116')));
+  // Catalog rows keep their own cid even when an override is passed.
+  const catalog = (await call('/api/music/tracks')).body.items[0];
+  const same = await call(`/api/music/tracks/${catalog.bvid}/stream?cid=1`);
+  assert.equal(same.body.cid, catalog.cid);
+  assert.equal(same.body.duration_seconds, catalog.duration_seconds);
+  // No row and no override keeps the old 404 contract.
+  assert.equal((await call('/api/music/tracks/BV1notindb/stream')).status, 404);
 });
 
 test('version refresh retains stale cache only after a successful fetch', async () => {
