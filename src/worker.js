@@ -418,13 +418,14 @@ async function initSchema(sql) {
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS altitude DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS heading DOUBLE PRECISION;
-CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, version TEXT NOT NULL DEFAULT 'mv');
+CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', lyrics_translation_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, version TEXT NOT NULL DEFAULT 'mv');
 CREATE TABLE IF NOT EXISTS playlist_backups (token_hash TEXT PRIMARY KEY, payload TEXT NOT NULL, size INTEGER NOT NULL, lists INTEGER NOT NULL, tracks INTEGER NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
     -- Schema housekeeping for installs created before the version tag existed:
     -- version marks the release form (cover=翻唱, live=现场版, remix=DJ/重制版, mv=官方MV);
     -- created_at/updated_at were never read and are dropped.
     ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS play_count INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT 'mv';
+    ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS lyrics_translation_text TEXT NOT NULL DEFAULT '';
     ALTER TABLE music_tracks DROP COLUMN IF EXISTS created_at;
     ALTER TABLE music_tracks DROP COLUMN IF EXISTS updated_at;
     -- Backfill for manually added rows that missed the seed (e.g. the DJ
@@ -497,6 +498,12 @@ CREATE TABLE IF NOT EXISTS playlist_backups (token_hash TEXT PRIMARY KEY, payloa
     ('Em Ơi Lên Phố', 'Minh Vương M4U', '', 'https://www.bilibili.com/video/BV1gnx162EDi', 'BV1gnx162EDi', 43787354879, 'http://i1.hdslb.com/bfs/archive/ccd52d2094dde463363a4339a3ff4baa9fb231ee.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1gnx162EDi&cid=43787354879', '', 287, 'mv'),
     ('Thủy Chung', 'Thương Võ ft. K-ICM', '', 'https://www.bilibili.com/video/BV1VQxC6mERx', 'BV1VQxC6mERx', 43637017672, 'http://i2.hdslb.com/bfs/archive/e97262ea2e6b0512407d5519d1858479f8f90a9c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1VQxC6mERx&cid=43637017672', '', 273, 'mv'),
     ('玛尼情歌', '上官红燕', '', 'https://www.bilibili.com/video/BV1XK4y1W7Ez', 'BV1XK4y1W7Ez', 286027173, 'http://i0.hdslb.com/bfs/archive/83774aca399de7bfdb84735d8c9e7f61f29c66db.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1XK4y1W7Ez&cid=286027173', '', 206, 'mv') ON CONFLICT (bvid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist, album = EXCLUDED.album, cover_url = EXCLUDED.cover_url, subtitle_url = EXCLUDED.subtitle_url, lyrics_text = EXCLUDED.lyrics_text, duration_seconds = EXCLUDED.duration_seconds, version = EXCLUDED.version;
+    -- The manually added DJ track carries the app's 中→英 lyrics translation
+    -- demo, so it seeds with its translation column populated. Kept as a
+    -- separate INSERT so the 63-row catalog INSERT above stays untouched
+    -- (worker.test.mjs asserts its item count).
+    INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, lyrics_translation_text, duration_seconds, version) VALUES
+    ('金玉良缘 DJ 降调版', '守家老锤石', '国风大慢摇', 'https://www.bilibili.com/video/BV1d6Et6WE8E', 'BV1d6Et6WE8E', 38935396652, 'https://i0.hdslb.com/bfs/archive/867de4ade1db0354563a0177204fcf6080a283ae.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1d6Et6WE8E&cid=38935396652', E'[00:00.00]就算是天定的良缘\n[00:08.00]也会有辛苦\n[00:16.00]和错\n[00:24.00]都不必太在乎\n[00:32.00]为爱退让并不是输\n[00:40.00]抓紧你的手走过\n[00:48.00]我的朝朝暮暮', E'[00:00.00]Even a match made in heaven\n[00:08.00]brings its share of hardship\n[00:16.00]and mistakes\n[00:24.00]not worth fretting over\n[00:32.00]Yielding for love is no defeat\n[00:40.00]Grip your hand and walk through\n[00:48.00]my every morning and night', 181, 'remix') ON CONFLICT (bvid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist, album = EXCLUDED.album, cover_url = EXCLUDED.cover_url, subtitle_url = EXCLUDED.subtitle_url, lyrics_text = EXCLUDED.lyrics_text, lyrics_translation_text = EXCLUDED.lyrics_translation_text, duration_seconds = EXCLUDED.duration_seconds, version = EXCLUDED.version;
   END $schema$`;
 }
 
@@ -527,7 +534,7 @@ export default {
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/music/tracks" && request.method === "GET") {
         await ensureSchema(sql);
-        const rows = await sql`SELECT id, title, artist, album, bilibili_url, bvid, page, cid, cover_url, audio_url, video_url, lyrics_url, subtitle_url, lyrics_text, duration_seconds, play_count, version FROM music_tracks ORDER BY id ASC`;
+        const rows = await sql`SELECT id, title, artist, album, bilibili_url, bvid, page, cid, cover_url, audio_url, video_url, lyrics_url, subtitle_url, lyrics_text, lyrics_translation_text, duration_seconds, play_count, version FROM music_tracks ORDER BY id ASC`;
         return json({ items: rows, total: rows.length });
       }
       if (path === "/api/music/plays" && request.method === "POST") {

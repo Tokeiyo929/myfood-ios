@@ -82,7 +82,7 @@ test('music catalog exposes remote Bilibili metadata without media blobs', async
   // The embedded seed carries the full catalog of one Bilibili uploader
   // (tests/fetch_space_catalog.py in youtube-music-ios) plus manually added
   // tracks; keep this count in sync when the seed changes.
-  assert.equal(result.body.items.length, 63);
+  assert.equal(result.body.items.length, 64);
   const item = result.body.items[0];
   assert.match(item.bvid, /^BV[0-9A-Za-z]{10}$/);
   assert.match(item.bilibili_url, new RegExp(`bilibili\\.com\\/video\\/${item.bvid}`));
@@ -92,6 +92,21 @@ test('music catalog exposes remote Bilibili metadata without media blobs', async
   assert.equal(item.video_url, '');
   assert.equal(item.lyrics_url, '');
   assert.equal(item.subtitle_url.startsWith('https://'), true);
+});
+
+test('music catalog ships the DJ track with a line-aligned lyrics translation', async () => {
+  const result = await call('/api/music/tracks');
+  const dj = result.body.items.find(item => item.bvid === 'BV1d6Et6WE8E');
+  assert.ok(dj, 'the manually added DJ track must stay in the seed');
+  assert.ok(dj.lyrics_text.length > 0);
+  // Translation rides the same LRC shape as lyrics_text; every original
+  // line gets exactly one translated line so iOS line pairing stays aligned.
+  assert.match(dj.lyrics_translation_text, /^\[00:00\.00\]/);
+  const count = text => text.split('\n').filter(Boolean).length;
+  assert.equal(count(dj.lyrics_translation_text), count(dj.lyrics_text));
+  // Rows without a translation still expose the column as an empty string.
+  const plain = result.body.items.find(item => item.bvid !== 'BV1d6Et6WE8E');
+  assert.equal(plain.lyrics_translation_text, '');
 });
 
 test('local play counts: report increments, reads back, rejects junk', async () => {

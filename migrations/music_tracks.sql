@@ -1,10 +1,11 @@
-CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, version TEXT NOT NULL DEFAULT 'mv');
+CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', lyrics_translation_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, version TEXT NOT NULL DEFAULT 'mv');
 
 -- Schema housekeeping for installs created before the version tag existed:
 -- version marks the release form (cover=翻唱, live=现场版, remix=DJ/重制版, mv=官方MV);
 -- created_at/updated_at were never read and are dropped.
 ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS play_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT 'mv';
+ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS lyrics_translation_text TEXT NOT NULL DEFAULT '';
 ALTER TABLE music_tracks DROP COLUMN IF EXISTS created_at;
 ALTER TABLE music_tracks DROP COLUMN IF EXISTS updated_at;
 -- Backfill for manually added rows that missed the seed (e.g. the DJ sample).
