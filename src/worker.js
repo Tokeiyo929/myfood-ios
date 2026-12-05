@@ -190,6 +190,10 @@ async function hmacSha1(data, key) {
   const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(data));
   return hex(new Uint8Array(sig));
 }
+async function sha256Hex(data) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  return hex(new Uint8Array(buf));
+}
 function hex(buf) { return [...buf].map(b => b.toString(16).padStart(2, "0")).join(""); }
 
 async function listCosKeys(env) {
@@ -415,6 +419,7 @@ async function initSchema(sql) {
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS heading DOUBLE PRECISION;
 CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, version TEXT NOT NULL DEFAULT 'mv');
+CREATE TABLE IF NOT EXISTS playlist_backups (token_hash TEXT PRIMARY KEY, payload TEXT NOT NULL, size INTEGER NOT NULL, lists INTEGER NOT NULL, tracks INTEGER NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
     -- Schema housekeeping for installs created before the version tag existed:
     -- version marks the release form (cover=翻唱, live=现场版, remix=DJ/重制版, mv=官方MV);
     -- created_at/updated_at were never read and are dropped.
@@ -533,6 +538,45 @@ export default {
         const rows = await sql`UPDATE music_tracks SET play_count = play_count + 1 WHERE bvid = ${bvid} RETURNING bvid, play_count`;
         if (!rows.length) return json({ error: "track not found" }, 404);
         return json(rows[0]);
+      }
+      // 歌单云备份 (换机往返的云端一半): App 把 exportJSON 的原文整包
+      // 上传, GET 取回同一原文。鉴权用 x-backup-token 头对比
+      // PLAYLIST_BACKUP_TOKEN secret; 库里只存 token 的 sha256, 不落明文。
+      // 单槽 upsert (一台口令一份最新备份), 上传体上限 256KB —— 歌单文本
+      // 再大也到不了, 纯防滥用。列表/曲目计数在服务端解析原文统计, 拒收
+      // 非法备份体。
+      if (path === "/api/music/playlists/backup") {
+        await ensureSchema(sql);
+        const token = (env.PLAYLIST_BACKUP_TOKEN || "").trim();
+        const presented = (request.headers.get("x-backup-token") || "").trim();
+        if (!token || !presented || presented !== token) return json({ error: "unauthorized" }, 401);
+        const tokenHash = await sha256Hex(presented);
+        if (request.method === "POST") {
+          const body = await request.json().catch(() => null);
+          const payload = typeof body?.payload === "string" ? body.payload : "";
+          if (!payload) return json({ error: "payload missing" }, 400);
+          if (payload.length > 256 * 1024) return json({ error: "payload too large" }, 413);
+          let parsed;
+          try { parsed = JSON.parse(payload); } catch { return json({ error: "payload not json" }, 400); }
+          if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.playlists)) return json({ error: "payload not a backup" }, 400);
+          let lists = 0, tracks = 0;
+          for (const entry of parsed.playlists) {
+            const bvids = Array.isArray(entry?.bvids) ? entry.bvids.filter(b => typeof b === "string" && b) : [];
+            const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+            if (!name || !bvids.length) continue;
+            lists += 1;
+            tracks += bvids.length;
+          }
+          if (!lists) return json({ error: "payload has no lists" }, 400);
+          const rows = await sql`INSERT INTO playlist_backups (token_hash, payload, size, lists, tracks, updated_at) VALUES (${tokenHash}, ${payload}, ${payload.length}, ${lists}, ${tracks}, now()) ON CONFLICT (token_hash) DO UPDATE SET payload = EXCLUDED.payload, size = EXCLUDED.size, lists = EXCLUDED.lists, tracks = EXCLUDED.tracks, updated_at = now() RETURNING updated_at`;
+          return json({ size: payload.length, lists, tracks, updated_at: rows[0]?.updated_at ?? null });
+        }
+        if (request.method === "GET") {
+          const rows = await sql`SELECT payload, size, lists, tracks, updated_at FROM playlist_backups WHERE token_hash = ${tokenHash}`;
+          if (!rows.length) return json({ error: "no backup yet" }, 404);
+          return json(rows[0]);
+        }
+        return json({ error: "method not allowed" }, 405);
       }
       // B 站搜索/详情/流解析全部由 App 直连(见顶部说明:CF 出口被数据面
       // 整体 412,playurl 也于同日纳入门禁);worker 的 music 面只剩曲库与
