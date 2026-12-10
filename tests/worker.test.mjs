@@ -76,58 +76,29 @@ test('config and version need no database; version is cached', async () => {
   assert.equal(queries.length, 0);
 });
 
-test('music catalog exposes remote Bilibili metadata without media blobs', async () => {
-  const result = await call('/api/music/tracks');
-  assert.equal(result.status, 200, JSON.stringify(errors));
-  // The embedded seed carries the full catalog of one Bilibili uploader
-  // (tests/fetch_space_catalog.py in youtube-music-ios) plus manually added
-  // tracks; keep this count in sync when the seed changes.
-  assert.equal(result.body.items.length, 64);
-  const item = result.body.items[0];
-  assert.match(item.bvid, /^BV[0-9A-Za-z]{10}$/);
-  assert.match(item.bilibili_url, new RegExp(`bilibili\\.com\\/video\\/${item.bvid}`));
-  assert.match(item.cover_url, /hdslb\.com/);
-  assert.ok(item.cid > 0);
-  assert.equal(item.audio_url, '');
-  assert.equal(item.video_url, '');
-  assert.equal(item.lyrics_url, '');
-  assert.equal(item.subtitle_url.startsWith('https://'), true);
+test('retired music routes keep older clients working without touching the database', async () => {
+  assert.deepEqual((await call('/api/music/tracks')).body, { items: [], total: 0 });
+  assert.deepEqual((await call('/api/music/plays', 'POST', { bvid: 'BV1d6Et6WE8E' })).body, { retired: true });
+  assert.deepEqual(queries, []);
 });
 
-test('music catalog ships the DJ track with a line-aligned lyrics translation', async () => {
-  const result = await call('/api/music/tracks');
-  const dj = result.body.items.find(item => item.bvid === 'BV1d6Et6WE8E');
-  assert.ok(dj, 'the manually added DJ track must stay in the seed');
-  assert.ok(dj.lyrics_text.length > 0);
-  // Translation rides the same LRC shape as lyrics_text; every original
-  // line gets exactly one translated line so iOS line pairing stays aligned.
-  assert.match(dj.lyrics_translation_text, /^\[00:00\.00\]/);
-  const count = text => text.split('\n').filter(Boolean).length;
-  assert.equal(count(dj.lyrics_translation_text), count(dj.lyrics_text));
-  // Rows without a translation still expose the column as an empty string.
-  const plain = result.body.items.find(item => item.bvid !== 'BV1d6Et6WE8E');
-  assert.equal(plain.lyrics_translation_text, '');
-});
+test('device playback totals are authenticated, cumulative, and idempotent', async () => {
+  const url = '/api/music/device-plays';
+  const headers = { 'x-backup-token': 'test-backup-token' };
+  const video = 'BV1d6Et6WE8E';
+  const item = play_count => ({ video_id: video, play_count });
+  assert.equal((await call(url, 'POST', { items: [item(4)] })).status, 401);
+  assert.equal((await call(url, 'POST', { items: [item(-1)] }, headers)).status, 400);
+  assert.equal((await call(url, 'POST', { items: [{ ...item(1), video_id: 'not-a-video' }] }, headers)).status, 400);
+  assert.equal(queries.length, 0);
 
-test('local play counts: report increments, reads back, rejects junk', async () => {
-  const catalog = (await call('/api/music/tracks')).body.items[0];
-  assert.equal(catalog.play_count, 0, 'fresh seed starts at zero plays');
-
-  const first = await call('/api/music/plays', 'POST', { bvid: catalog.bvid });
-  assert.equal(first.status, 200, JSON.stringify(errors));
-  assert.equal(first.body.bvid, catalog.bvid);
-  assert.equal(first.body.play_count, 1);
-  // The user's own listening count accumulates across repeats.
-  await call('/api/music/plays', 'POST', { bvid: catalog.bvid });
-  const second = (await call('/api/music/tracks')).body.items.find(item => item.bvid === catalog.bvid);
-  assert.equal(second.play_count, 2, 'track list must expose the local tally');
-  // Other tracks stay untouched.
-  const others = (await call('/api/music/tracks')).body.items.filter(item => item.bvid !== catalog.bvid);
-  assert.ok(others.every(item => item.play_count === 0));
-
-  assert.equal((await call('/api/music/plays', 'POST', { bvid: 'not-a-bvid' })).status, 400);
-  assert.equal((await call('/api/music/plays', 'POST', {})).status, 400);
-  assert.equal((await call('/api/music/plays', 'POST', { bvid: 'BVzzzzzzzzzz' })).status, 404);
+  assert.deepEqual((await call(url, 'POST', { items: [item(4), item(3)] }, headers)).body, { synced: 1 });
+  assert.equal((await call(url, 'POST', { items: [item(4), item(2)] }, headers)).status, 200);
+  assert.equal((await call(url, 'POST', { items: [item(6)] }, headers)).status, 200);
+  assert.equal((await call(url, 'POST', { items: [item(5)] }, headers)).status, 200);
+  const result = await db.query('SELECT video_id, play_count FROM music_play_counts');
+  assert.deepEqual(result.rows.map(row => [row.video_id, Number(row.play_count)]), [[video, 6]]);
+  assert.equal((await db.query("SELECT to_regclass('public.music_tracks') AS old")).rows[0].old, null);
 });
 
 test('playlist cloud backup: token gate, single-slot upsert and restore roundtrip', async () => {

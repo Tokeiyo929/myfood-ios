@@ -418,92 +418,11 @@ async function initSchema(sql) {
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS altitude DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS heading DOUBLE PRECISION;
-CREATE TABLE IF NOT EXISTS music_tracks (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', bilibili_url TEXT NOT NULL, bvid TEXT NOT NULL UNIQUE, page INTEGER NOT NULL DEFAULT 1, cid BIGINT, cover_url TEXT NOT NULL DEFAULT '', audio_url TEXT NOT NULL DEFAULT '', video_url TEXT NOT NULL DEFAULT '', lyrics_url TEXT NOT NULL DEFAULT '', subtitle_url TEXT NOT NULL DEFAULT '', lyrics_text TEXT NOT NULL DEFAULT '', lyrics_translation_text TEXT NOT NULL DEFAULT '', duration_seconds INTEGER, version TEXT NOT NULL DEFAULT 'mv');
-CREATE TABLE IF NOT EXISTS playlist_backups (token_hash TEXT PRIMARY KEY, payload TEXT NOT NULL, size INTEGER NOT NULL, lists INTEGER NOT NULL, tracks INTEGER NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
-    -- Schema housekeeping for installs created before the version tag existed:
-    -- version marks the release form (cover=翻唱, live=现场版, remix=DJ/重制版, mv=官方MV);
-    -- created_at/updated_at were never read and are dropped.
-    ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS play_count INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT 'mv';
-    ALTER TABLE music_tracks ADD COLUMN IF NOT EXISTS lyrics_translation_text TEXT NOT NULL DEFAULT '';
-    ALTER TABLE music_tracks DROP COLUMN IF EXISTS created_at;
-    ALTER TABLE music_tracks DROP COLUMN IF EXISTS updated_at;
-    -- Backfill for manually added rows that missed the seed (e.g. the DJ
-    -- sample): a DJ/remix title on an unclassified mv row is a remix.
-    UPDATE music_tracks SET version = 'remix' WHERE version = 'mv' AND (title ILIKE '%remix%' OR title ILIKE '%dj%');
-    -- Seed: the full catalog of one uploader, fetched by youtube-music-ios
-    -- tests/fetch_space_catalog.py, plus manually added tracks (upserts keep
-    -- cold-start replays idempotent).
-    INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, duration_seconds, version) VALUES
-    ('Xin Đừng Lòng Vòng', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV11113zgENH', 'BV11113zgENH', 44024401116, 'http://i1.hdslb.com/bfs/archive/90fc649017cfd60aa3481dc4580500f52c6ec952.png', 'https://api.bilibili.com/x/player/v2?bvid=BV11113zgENH&cid=44024401116', '', 198, 'live'),
-    ('Hãy Trao Cho Anh', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1pP1uzhEZC', 'BV1pP1uzhEZC', 44007296372, 'http://i2.hdslb.com/bfs/archive/d5e9e183ba61084d562b31d999d021bac47c3819.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1pP1uzhEZC&cid=44007296372', '', 227, 'cover'),
-    ('Anh Là Ngoại Lệ Của Em', 'Phương Ly', '', 'https://www.bilibili.com/video/BV1dJ1uzJEvf', 'BV1dJ1uzJEvf', 43999694279, 'http://i1.hdslb.com/bfs/archive/96ec541affa7e07aa391933ba00884f70fa20996.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1dJ1uzJEvf&cid=43999694279', '', 219, 'mv'),
-    ('Thủy Chung', 'Mochiii × TRUNG NGON', '', 'https://www.bilibili.com/video/BV1Po1KztEo4', 'BV1Po1KztEo4', 43996022283, 'http://i2.hdslb.com/bfs/archive/0f99ab35c4eb76223eac0b48150ca7f247ce6ea0.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1Po1KztEo4&cid=43996022283', '', 266, 'cover'),
-    ('Em Ơi Lên Phố', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1dU1AzKE6N', 'BV1dU1AzKE6N', 43984094419, 'http://i1.hdslb.com/bfs/archive/4f189bedd691533a66419b867dcdfa73e7714ad6.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1dU1AzKE6N&cid=43984094419', '', 221, 'cover'),
-    ('Chân Ái', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1KD1Pz9Eco', 'BV1KD1Pz9Eco', 43981275728, 'http://i0.hdslb.com/bfs/archive/2a1ae38671e56e67245b1201a12eba4f529d8640.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1KD1Pz9Eco&cid=43981275728', '', 250, 'cover'),
-    ('Em Mây', 'Hạnh Sino', '', 'https://www.bilibili.com/video/BV12p1czLEq1', 'BV12p1czLEq1', 43893196312, 'http://i1.hdslb.com/bfs/archive/706f3dab35ce8c38f7dcc8f21f56c302c3b623fd.png', 'https://api.bilibili.com/x/player/v2?bvid=BV12p1czLEq1&cid=43893196312', '', 417, 'mv'),
-    ('Cảm Ơn Em Đã Đến', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1NHyfzuE6t', 'BV1NHyfzuE6t', 43886380732, 'http://i2.hdslb.com/bfs/archive/73160e72c0ff6997cc501ab2f144a080bd10527c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1NHyfzuE6t&cid=43886380732', '', 297, 'mv'),
-    ('Có Công Mài "Sắc"', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1CsyfzKE6q', 'BV1CsyfzKE6q', 43885726399, 'http://i0.hdslb.com/bfs/archive/fbabc3b65661350163eea7a2a7b5060a0475e00e.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1CsyfzKE6q&cid=43885726399', '', 217, 'live'),
-    ('BẠN ĐỜI', 'KARIK ft. GDUCKY', '', 'https://www.bilibili.com/video/BV1m5yozNEgb', 'BV1m5yozNEgb', 43880875138, 'http://i2.hdslb.com/bfs/archive/d71d969e649a6617a66de35e3dd126759d8c553c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1m5yozNEgb&cid=43880875138', '', 319, 'mv'),
-    ('Dễ Đến Dễ Đi', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1nTyZzfERg', 'BV1nTyZzfERg', 43877535062, 'http://i2.hdslb.com/bfs/archive/cb185cc379a82ea6371f8ec8a75cfd4eb083539c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1nTyZzfERg&cid=43877535062', '', 224, 'remix'),
-    ('Thủy Chung', 'Thương Võ', '', 'https://www.bilibili.com/video/BV1YsyZz7E3J', 'BV1YsyZz7E3J', 43874977156, 'http://i1.hdslb.com/bfs/archive/f550b1c43a03e8151109abcdd701d7f4552cb043.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1YsyZz7E3J&cid=43874977156', '', 263, 'cover'),
-    ('Có Công Mài Sắc', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1rAydz9ELM', 'BV1rAydz9ELM', 43872947187, 'http://i2.hdslb.com/bfs/archive/55c3714b482333323d44a8bd9655c6a1137969db.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1rAydz9ELM&cid=43872947187', '', 173, 'remix'),
-    ('Có Công Mài "Sắc"', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1XayDzbEWe', 'BV1XayDzbEWe', 43863574555, 'http://i0.hdslb.com/bfs/archive/68c7bb2ef9f72fe6fcdf02620a8737ce85a696dd.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1XayDzbEWe&cid=43863574555', '', 152, 'remix'),
-    ('Cà Phê', 'MIN', '', 'https://www.bilibili.com/video/BV1jUyJz7EzK', 'BV1jUyJz7EzK', 43846074514, 'http://i2.hdslb.com/bfs/archive/134fbc64cb591c7a060efcd653e3bca4a9078549.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1jUyJz7EzK&cid=43846074514', '', 214, 'mv'),
-    ('Lamkawiah', 'Henz X Juan angtea', '', 'https://www.bilibili.com/video/BV1NhyJzfEMg', 'BV1NhyJzfEMg', 43870587465, 'http://i2.hdslb.com/bfs/archive/9d060bfa3dcece4bff133c8531f1dcde790563a7.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1NhyJzfEMg&cid=43870587465', '', 236, 'mv'),
-    ('Zung Zẳng Zung Zẻ', 'Cheng ft. Han Sara', '', 'https://www.bilibili.com/video/BV1XyyVzRE5Q', 'BV1XyyVzRE5Q', 43870455358, 'http://i1.hdslb.com/bfs/archive/e06950be7ff0ffcecff381b7c7f8a1d528d2b50f.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1XyyVzRE5Q&cid=43870455358', '', 155, 'live'),
-    ('Phương Ly Live at VFest', 'Phương Ly', '', 'https://www.bilibili.com/video/BV1AcyGzTEfw', 'BV1AcyGzTEfw', 43870259715, 'http://i1.hdslb.com/bfs/archive/3824ca4fe82115b3b73f8d2d561ae1f7cad3a0df.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1AcyGzTEfw&cid=43870259715', '', 808, 'live'),
-    ('Thị Mầu', 'Hòa Minzy × Masew', '', 'https://www.bilibili.com/video/BV196y3zSEFG', 'BV196y3zSEFG', 43869209690, 'http://i2.hdslb.com/bfs/archive/17e1e06927e5b5fe626fdd1dad5ea2d8face7dca.png', 'https://api.bilibili.com/x/player/v2?bvid=BV196y3zSEFG&cid=43869209690', '', 280, 'live'),
-    ('Vì Yêu Cứ Đâm Đầu', 'MIN × Đen Vâu × JustaTee', '', 'https://www.bilibili.com/video/BV1CeyhzxEyK', 'BV1CeyhzxEyK', 43887757795, 'http://i2.hdslb.com/bfs/archive/e3b9929b320fe8b04c2f5e0d5f5a60cff4b088f8.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1CeyhzxEyK&cid=43887757795', '', 242, 'mv'),
-    ('Trên Tình Bạn Dưới Tình Yêu', 'MIN', '', 'https://www.bilibili.com/video/BV1PLyazbEEi', 'BV1PLyazbEEi', 43795022249, 'http://i1.hdslb.com/bfs/archive/2af31ddbd0b44c4e8497f7b2c41e90322cf750d9.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1PLyazbEEi&cid=43795022249', '', 294, 'mv'),
-    ('Đừng Yêu Nữa, Em Mệt Rồi', 'MIN', '', 'https://www.bilibili.com/video/BV16pyazXEVN', 'BV16pyazXEVN', 43792142200, 'http://i0.hdslb.com/bfs/archive/66736b563a03ba1a8121fe6c60015e783e61a23e.png', 'https://api.bilibili.com/x/player/v2?bvid=BV16pyazXEVN&cid=43792142200', '', 296, 'mv'),
-    ('Tội Nghiệp Lắm Em', 'Hương Ly', '', 'https://www.bilibili.com/video/BV1ocsv6dEgL', 'BV1ocsv6dEgL', 43749870884, 'http://i0.hdslb.com/bfs/archive/79345f2cf85dec61710d6e69fd1e6e68dfa0e0b0.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1ocsv6dEgL&cid=43749870884', '', 252, 'cover'),
-    ('Kẻ Cắp + Để Mị + See Tình (V Concert 现场全舞台)', 'Hoàng Thùy Linh', '', 'https://www.bilibili.com/video/BV1sys36uEb2', 'BV1sys36uEb2', 43867965451, 'http://i0.hdslb.com/bfs/archive/5d9d200e16e0fb5255f9d3906e0a1d5c73559a12.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1sys36uEb2&cid=43867965451', '', 975, 'live'),
-    ('Em Đã Biết', 'SUNI Hạ Linh ft. R.Tee', '', 'https://www.bilibili.com/video/BV1QgsG6nEat', 'BV1QgsG6nEat', 43676602012, 'http://i1.hdslb.com/bfs/archive/9a2e72c8d80085fd8eacab3b1ea25937773d8659.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1QgsG6nEat&cid=43676602012', '', 265, 'mv'),
-    ('Ngỏ Lời', 'SUNI Hạ Linh', '', 'https://www.bilibili.com/video/BV1ujsG67Eg5', 'BV1ujsG67Eg5', 43694686592, 'http://i2.hdslb.com/bfs/archive/95a1a4406d9dd5b7dad24c2072d909518666deaf.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1ujsG67Eg5&cid=43694686592', '', 240, 'mv'),
-    ('Ai Đưa Em Về', 'TIA ft. Lê Thiện Hiếu', '', 'https://www.bilibili.com/video/BV1FvsG6NEET', 'BV1FvsG6NEET', 43661590896, 'http://i1.hdslb.com/bfs/archive/5a1bc70306990992971d3047fcf1a3f09f37201e.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1FvsG6NEET&cid=43661590896', '', 264, 'mv'),
-    ('Nhân Sinh Quán', 'Út Nhị', '', 'https://www.bilibili.com/video/BV1K4Wh6bEqJ', 'BV1K4Wh6bEqJ', 43669913601, 'http://i0.hdslb.com/bfs/archive/8ca40378f328b95945aef3077fafd3e559e0ff64.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1K4Wh6bEqJ&cid=43669913601', '', 267, 'cover'),
-    ('Kìa Tết Đang Sang', 'Như Bee ft. Sinike', '', 'https://www.bilibili.com/video/BV1oCWh62E9Q', 'BV1oCWh62E9Q', 43850927478, 'http://i0.hdslb.com/bfs/archive/fda8d0a9ac42d9409032e3032c32135571c7fd3c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1oCWh62E9Q&cid=43850927478', '', 202, 'mv'),
-    ('Chân Ái', 'Orange ft. Khói × Châu Đăng Khoa', '', 'https://www.bilibili.com/video/BV1P8Wh64EpB', 'BV1P8Wh64EpB', 43867308481, 'http://i1.hdslb.com/bfs/archive/b02dc4f1ef96dac008b4880aaa1eedcd7799999b.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1P8Wh64EpB&cid=43867308481', '', 433, 'mv'),
-    ('Hãy Trao Cho Anh', 'Sơn Tùng M-TP ft. Snoop Dogg', '', 'https://www.bilibili.com/video/BV1CCWU66EkN', 'BV1CCWU66EkN', 43785652897, 'http://i1.hdslb.com/bfs/archive/40ad6ec9d6d9844dfa4d20bd8204ed86169b015c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1CCWU66EkN&cid=43785652897', '', 263, 'mv'),
-    ('Chờ Bao Lâu', 'Út Nhị Mino × Hào JK', '', 'https://www.bilibili.com/video/BV1UaW26gEwu', 'BV1UaW26gEwu', 43624825800, 'http://i0.hdslb.com/bfs/archive/3ff8bc66c2f08f1f603f95ee8040962c05b7ee49.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1UaW26gEwu&cid=43624825800', '', 193, 'mv'),
-    ('Vì Mẹ Anh Bắt Chia Tay', 'Miu Lê × Karik', '', 'https://www.bilibili.com/video/BV145Wm6rEpy', 'BV145Wm6rEpy', 43856563371, 'http://i0.hdslb.com/bfs/archive/268d1aa24302849f035d7fa3b68f100486f1c31e.png', 'https://api.bilibili.com/x/player/v2?bvid=BV145Wm6rEpy&cid=43856563371', '', 270, 'mv'),
-    ('Zung Zẳng Zung Zẻ', 'Cheng ft. Han Sara', '', 'https://www.bilibili.com/video/BV1LJW56FEsj', 'BV1LJW56FEsj', 43513220555, 'http://i1.hdslb.com/bfs/archive/417a9db71d916a0432282c31adacbfae4ca5957b.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1LJW56FEsj&cid=43513220555', '', 168, 'mv'),
-    ('Duyên Mình Lỡ', 'Hương Tràm', '', 'https://www.bilibili.com/video/BV17nW86yEkn', 'BV17nW86yEkn', 43642127282, 'http://i0.hdslb.com/bfs/archive/7dff05c0fc89de32c467f3af5fc2d5908182c792.png', 'https://api.bilibili.com/x/player/v2?bvid=BV17nW86yEkn&cid=43642127282', '', 316, 'mv'),
-    ('Vũ Trụ Có Anh', 'Phương Mỹ Chi', '', 'https://www.bilibili.com/video/BV1XbWt68Esp', 'BV1XbWt68Esp', 43668342536, 'http://i0.hdslb.com/bfs/archive/d46c40bfd6132f24006af45eaf30917b3bbeb6c5.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1XbWt68Esp&cid=43668342536', '', 279, 'mv'),
-    ('Ghen', 'MIN × ERIK × Khắc Hưng', '', 'https://www.bilibili.com/video/BV1JRWt6kEpN', 'BV1JRWt6kEpN', 43696982710, 'http://i2.hdslb.com/bfs/archive/0bffca96cbbc9f8a2137ec2605e9c5a5b5cff8b0.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1JRWt6kEpN&cid=43696982710', '', 321, 'mv'),
-    ('Nụ Cười Xuân', 'Hương Ly', '', 'https://www.bilibili.com/video/BV1jcWb6BE86', 'BV1jcWb6BE86', 43663952477, 'http://i2.hdslb.com/bfs/archive/9f7af0e6a6ba2a4b65a9940e9df4cfdba646c6be.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1jcWb6BE86&cid=43663952477', '', 215, 'mv'),
-    ('Em Ơi Lên Phố', 'Hương Ly', '', 'https://www.bilibili.com/video/BV1kyWx6rEd7', 'BV1kyWx6rEd7', 43458170303, 'http://i1.hdslb.com/bfs/archive/7dc4253b657eb1b1ba51660fe94a29ed6dd15c9b.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1kyWx6rEd7&cid=43458170303', '', 234, 'cover'),
-    ('Body Shaming', 'CHOCO', '', 'https://www.bilibili.com/video/BV1GPW46ZEqg', 'BV1GPW46ZEqg', 43664474926, 'http://i2.hdslb.com/bfs/archive/c065073877c14f3afa5d556928d91b5cfffb9d80.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1GPW46ZEqg&cid=43664474926', '', 202, 'mv'),
-    ('Lệ Lưu Ly', 'Vũ Phụng Tiên × DT Tập Rap', '', 'https://www.bilibili.com/video/BV1nn4E6dEEK', 'BV1nn4E6dEEK', 43631183303, 'http://i2.hdslb.com/bfs/archive/b69d5b72e29972e37d5680a7e7851341929805e9.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1nn4E6dEEK&cid=43631183303', '', 226, 'mv'),
-    ('Em Say Rồi', 'Thương Võ', '', 'https://www.bilibili.com/video/BV18v456fELJ', 'BV18v456fELJ', 43665720485, 'http://i1.hdslb.com/bfs/archive/4e65f75d88d0182018f5fa50b846a4ea9e1072e9.png', 'https://api.bilibili.com/x/player/v2?bvid=BV18v456fELJ&cid=43665720485', '', 291, 'mv'),
-    ('Nắng Dưới Chân Mây', 'Nguyễn Hữu Kha', '', 'https://www.bilibili.com/video/BV1zD4Y6hEsv', 'BV1zD4Y6hEsv', 43663753728, 'http://i0.hdslb.com/bfs/archive/bc15849276240bc228ff28f3ceb589695f63810d.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1zD4Y6hEsv&cid=43663753728', '', 254, 'mv'),
-    ('Lò Vi Sóng', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1wq4b6REnH', 'BV1wq4b6REnH', 43788862647, 'http://i1.hdslb.com/bfs/archive/377ff3ac531fd40817f28e29c5b4587f7f2f43db.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1wq4b6REnH&cid=43788862647', '', 237, 'live'),
-    ('Hoa Bất Tử', 'Quang Hùng MasterD × BLACKBI', '', 'https://www.bilibili.com/video/BV1JW486pEJt', 'BV1JW486pEJt', 43665395542, 'http://i2.hdslb.com/bfs/archive/e73ada2c3477505929bc44011d0aba4f6c9b007c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1JW486pEJt&cid=43665395542', '', 320, 'mv'),
-    ('Thả Anh Ra', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1sU4t6tEB2', 'BV1sU4t6tEB2', 43672734319, 'http://i2.hdslb.com/bfs/archive/e0ab9583b059464096c3b9077fd5589c033178a1.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1sU4t6tEB2&cid=43672734319', '', 238, 'mv'),
-    ('Có Công Mài Sắc', 'Ngô Lan Hương', '', 'https://www.bilibili.com/video/BV1gyxZ6UEA9', 'BV1gyxZ6UEA9', 43629415859, 'http://i0.hdslb.com/bfs/archive/7acd669b26eead571e9dc89bfff622331712f405.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1gyxZ6UEA9&cid=43629415859', '', 230, 'mv'),
-    ('Đã Có Anh (Gotcha)', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1JsxZ6aE8U', 'BV1JsxZ6aE8U', 43660345411, 'http://i2.hdslb.com/bfs/archive/b25907f0f2e5541d0b76e2ad0b10ec3bb2f495a6.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1JsxZ6aE8U&cid=43660345411', '', 239, 'mv'),
-    ('Xiêu Lòng', 'Dunghoangpham ft. Phúc Nam', '', 'https://www.bilibili.com/video/BV1cixR6tEb5', 'BV1cixR6tEb5', 43665196608, 'http://i0.hdslb.com/bfs/archive/d3eeea5c47264c462e0d2ad89a16e9facb062f20.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1cixR6tEb5&cid=43665196608', '', 261, 'mv'),
-    ('Thuỷ Triều', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1AL4T68Esg', 'BV1AL4T68Esg', 43752751239, 'http://i2.hdslb.com/bfs/archive/6cd4ba5280777ffdc1065ea4909d9b4e9133b92c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1AL4T68Esg&cid=43752751239', '', 187, 'mv'),
-    ('Dễ Đến Dễ Đi', 'Quang Hùng MasterD', '', 'https://www.bilibili.com/video/BV1Z74A6rEyr', 'BV1Z74A6rEyr', 43668933685, 'http://i0.hdslb.com/bfs/archive/6b08897adf70c657eeb13c2bd39a2049ee776d1e.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1Z74A6rEyr&cid=43668933685', '', 245, 'mv'),
-    ('Chỉ Còn Một Đêm', 'Quang Hùng MasterD ft. F.HERO', '', 'https://www.bilibili.com/video/BV1tZ4w6xEas', 'BV1tZ4w6xEas', 43868294085, 'http://i0.hdslb.com/bfs/archive/62beaae35230fa3b573e45712eb4a7c0fa25ebb6.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1tZ4w6xEas&cid=43868294085', '', 274, 'mv'),
-    ('Ái Nữ', 'Yến Tatoo', '', 'https://www.bilibili.com/video/BV1Mbxs6DEAw', 'BV1Mbxs6DEAw', 43469507356, 'http://i0.hdslb.com/bfs/archive/abc27d834adb46f4753ffc305d3312530d974797.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1Mbxs6DEAw&cid=43469507356', '', 174, 'mv'),
-    ('Trí Khôn', 'Ngô Trúc Linh', '', 'https://www.bilibili.com/video/BV1mKxW62E54', 'BV1mKxW62E54', 43663360986, 'http://i0.hdslb.com/bfs/archive/8630ff3167d4d1cfae5e5c0daf618c7a9a8be442.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1mKxW62E54&cid=43663360986', '', 181, 'mv'),
-    ('Dễ Thương', 'Lê Huỳnh Bảo Ngọc × Bảo Thạch', '', 'https://www.bilibili.com/video/BV1Xdxp6WE73', 'BV1Xdxp6WE73', 43635183488, 'http://i0.hdslb.com/bfs/archive/ab3ac83ad5e15a404d75b91119a6546b4b8950af.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1Xdxp6WE73&cid=43635183488', '', 179, 'mv'),
-    ('Con Chuồn Chuồn', 'Hoàng Duyên × SƠN.K', '', 'https://www.bilibili.com/video/BV189xE6uEmD', 'BV189xE6uEmD', 43665001881, 'http://i2.hdslb.com/bfs/archive/f9e75f986ef3587aa61b000b9806080c4b18d801.png', 'https://api.bilibili.com/x/player/v2?bvid=BV189xE6uEmD&cid=43665001881', '', 189, 'mv'),
-    ('Xuân Ơi Chào Xuân', 'LUNAS', '', 'https://www.bilibili.com/video/BV1HgxJ6tE1t', 'BV1HgxJ6tE1t', 43626269023, 'http://i2.hdslb.com/bfs/archive/d0ba24e9ce837f3a81b32546d75ace5b4f5ac426.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1HgxJ6tE1t&cid=43626269023', '', 268, 'live'),
-    ('Có Em Nè', 'Lê Huỳnh Bảo Ngọc × Nam Lê', '', 'https://www.bilibili.com/video/BV1ADxJ6cEAb', 'BV1ADxJ6cEAb', 43662706451, 'http://i1.hdslb.com/bfs/archive/a251fde8f976a66ff0530a520f5996fde62bc981.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1ADxJ6cEAb&cid=43662706451', '', 182, 'mv'),
-    ('Lá Ngọc Cành Vàng', 'Kiều Anh', '', 'https://www.bilibili.com/video/BV1Ggxn67ERc', 'BV1Ggxn67ERc', 43856560419, 'http://i1.hdslb.com/bfs/archive/0cdc9aadcfd461ab912b7a12eab0a19420eea256.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1Ggxn67ERc&cid=43856560419', '', 258, 'mv'),
-    ('Kén Cá Chọn Canh', 'Hòa Minzy × Tuấn Cry × Masew', '', 'https://www.bilibili.com/video/BV1FJxy6bE9B', 'BV1FJxy6bE9B', 43628563641, 'http://i0.hdslb.com/bfs/archive/d5659bc2f0e300c0001fbdc2b13b37c1745260ab.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1FJxy6bE9B&cid=43628563641', '', 215, 'mv'),
-    ('Em Ơi Lên Phố', 'Minh Vương M4U', '', 'https://www.bilibili.com/video/BV1gnx162EDi', 'BV1gnx162EDi', 43787354879, 'http://i1.hdslb.com/bfs/archive/ccd52d2094dde463363a4339a3ff4baa9fb231ee.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1gnx162EDi&cid=43787354879', '', 287, 'mv'),
-    ('Thủy Chung', 'Thương Võ ft. K-ICM', '', 'https://www.bilibili.com/video/BV1VQxC6mERx', 'BV1VQxC6mERx', 43637017672, 'http://i2.hdslb.com/bfs/archive/e97262ea2e6b0512407d5519d1858479f8f90a9c.png', 'https://api.bilibili.com/x/player/v2?bvid=BV1VQxC6mERx&cid=43637017672', '', 273, 'mv'),
-    ('玛尼情歌', '上官红燕', '', 'https://www.bilibili.com/video/BV1XK4y1W7Ez', 'BV1XK4y1W7Ez', 286027173, 'http://i0.hdslb.com/bfs/archive/83774aca399de7bfdb84735d8c9e7f61f29c66db.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1XK4y1W7Ez&cid=286027173', '', 206, 'mv') ON CONFLICT (bvid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist, album = EXCLUDED.album, cover_url = EXCLUDED.cover_url, subtitle_url = EXCLUDED.subtitle_url, lyrics_text = EXCLUDED.lyrics_text, duration_seconds = EXCLUDED.duration_seconds, version = EXCLUDED.version;
-    -- The manually added DJ track carries the app's 中→英 lyrics translation
-    -- demo, so it seeds with its translation column populated. Kept as a
-    -- separate INSERT so the 63-row catalog INSERT above stays untouched
-    -- (worker.test.mjs asserts its item count).
-    INSERT INTO music_tracks (title, artist, album, bilibili_url, bvid, cid, cover_url, subtitle_url, lyrics_text, lyrics_translation_text, duration_seconds, version) VALUES
-    ('金玉良缘 DJ 降调版', '守家老锤石', '国风大慢摇', 'https://www.bilibili.com/video/BV1d6Et6WE8E', 'BV1d6Et6WE8E', 38935396652, 'https://i0.hdslb.com/bfs/archive/867de4ade1db0354563a0177204fcf6080a283ae.jpg', 'https://api.bilibili.com/x/player/v2?bvid=BV1d6Et6WE8E&cid=38935396652', E'[00:00.00]就算是天定的良缘\n[00:08.00]也会有辛苦\n[00:16.00]和错\n[00:24.00]都不必太在乎\n[00:32.00]为爱退让并不是输\n[00:40.00]抓紧你的手走过\n[00:48.00]我的朝朝暮暮', E'[00:00.00]Even a match made in heaven\n[00:08.00]brings its share of hardship\n[00:16.00]and mistakes\n[00:24.00]not worth fretting over\n[00:32.00]Yielding for love is no defeat\n[00:40.00]Grip your hand and walk through\n[00:48.00]my every morning and night', 181, 'remix') ON CONFLICT (bvid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist, album = EXCLUDED.album, cover_url = EXCLUDED.cover_url, subtitle_url = EXCLUDED.subtitle_url, lyrics_text = EXCLUDED.lyrics_text, lyrics_translation_text = EXCLUDED.lyrics_translation_text, duration_seconds = EXCLUDED.duration_seconds, version = EXCLUDED.version;
+    CREATE TABLE IF NOT EXISTS playlist_backups (token_hash TEXT PRIMARY KEY, payload TEXT NOT NULL, size INTEGER NOT NULL, lists INTEGER NOT NULL, tracks INTEGER NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS music_play_counts (
+      video_id TEXT PRIMARY KEY CHECK (video_id ~ '^BV[0-9A-Za-z]{10}$'),
+      play_count BIGINT NOT NULL CHECK (play_count > 0)
+    );
   END $schema$`;
 }
 
@@ -530,21 +449,37 @@ export default {
       if (path === "/api/version") {
         return json(await latestRelease(env));
       }
+      // Older app builds can launch with their cached library and clear their old reporting queue.
+      if (path === "/api/music/tracks" && request.method === "GET") return json({ items: [], total: 0 });
+      if (path === "/api/music/plays" && request.method === "POST") return json({ retired: true });
+
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
-      if (path === "/api/music/tracks" && request.method === "GET") {
-        await ensureSchema(sql);
-        const rows = await sql`SELECT id, title, artist, album, bilibili_url, bvid, page, cid, cover_url, audio_url, video_url, lyrics_url, subtitle_url, lyrics_text, lyrics_translation_text, duration_seconds, play_count, version FROM music_tracks ORDER BY id ASC`;
-        return json({ items: rows, total: rows.length });
-      }
-      if (path === "/api/music/plays" && request.method === "POST") {
-        await ensureSchema(sql);
+      if (path === "/api/music/device-plays" && request.method === "POST") {
+        const token = (env.PLAYLIST_BACKUP_TOKEN || "").trim();
+        const presented = (request.headers.get("x-backup-token") || "").trim();
+        if (!token || token !== presented) return json({ error: "unauthorized" }, 401);
         const body = await request.json().catch(() => null);
-        const bvid = typeof body?.bvid === "string" ? body.bvid : "";
-        if (!/^BV[0-9A-Za-z]+$/.test(bvid)) return json({ error: "invalid bvid" }, 400);
-        const rows = await sql`UPDATE music_tracks SET play_count = play_count + 1 WHERE bvid = ${bvid} RETURNING bvid, play_count`;
-        if (!rows.length) return json({ error: "track not found" }, 404);
-        return json(rows[0]);
+        if (!Array.isArray(body?.items) || !body.items.length || body.items.length > 200) {
+          return json({ error: "expected 1 to 200 play counts" }, 400);
+        }
+
+        const counts = new Map();
+        for (const item of body.items) {
+          if (typeof item?.video_id !== "string" || !/^BV[0-9A-Za-z]{10}$/.test(item.video_id)
+              || !Number.isSafeInteger(item.play_count) || item.play_count < 1) {
+            return json({ error: "invalid play count" }, 400);
+          }
+          counts.set(item.video_id, Math.max(counts.get(item.video_id) ?? 0, item.play_count));
+        }
+        const items = Array.from(counts, ([video_id, play_count]) => ({ video_id, play_count }));
+        await ensureSchema(sql);
+        await sql`INSERT INTO music_play_counts (video_id, play_count)
+          SELECT video_id, play_count
+          FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb) AS incoming(video_id TEXT, play_count BIGINT)
+          ON CONFLICT (video_id) DO UPDATE SET play_count = EXCLUDED.play_count
+          WHERE music_play_counts.play_count < EXCLUDED.play_count`;
+        return json({ synced: items.length });
       }
       // 歌单云备份 (换机往返的云端一半): App 把 exportJSON 的原文整包
       // 上传, GET 取回同一原文。鉴权用 x-backup-token 头对比
@@ -585,9 +520,6 @@ export default {
         }
         return json({ error: "method not allowed" }, 405);
       }
-      // B 站搜索/详情/流解析全部由 App 直连(见顶部说明:CF 出口被数据面
-      // 整体 412,playurl 也于同日纳入门禁);worker 的 music 面只剩曲库与
-      // 播放计数。
       if (path === "/api/stats") {
         await ensureSchema(sql);
         const stats = await sql`SELECT count(*) AS n, count(*) FILTER (WHERE image_path <> '') AS photos, array_agg(image_path) FILTER (WHERE image_path <> '') AS image_paths, MIN(NULLIF(modify_at::jsonb ->> 0, '')) AS start_date FROM foods`;

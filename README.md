@@ -55,12 +55,10 @@ npm run db:migrate
 
 ## YouTube Music remote catalog
 
-The music schema is defined in `migrations/music_tracks.sql`. It stores catalog metadata and remote media URLs only. The seed record uses Bilibili video `BV1d6Et6WE8E`. `GET /api/music/tracks` returns the catalog, and `GET /api/music/tracks/:bvid/stream` proxies a short-lived Bilibili DASH URL response. The iOS app uses the returned URLs and never packages the audio or video files.
+The iOS player keeps its catalog on-device and resolves media from Bilibili. To sync play counts, it sends absolute per-video totals to the authenticated device-plays endpoint using the existing cloud backup passcode. Counts are scoped to the single device using the passcode.
 
-Run `npm run db:migrate` with the Neon `DATABASE_URL` before the first production request, then deploy the Worker with `npm run deploy`. The existing workflow only runs regression tests and Wrangler dry-run, so production deployment remains an explicit operation.
+For an existing deployment, deploy the Worker before applying the music migration. The migration creates the two-column play count table and drops the retired catalog table. Playlist backups use a separate table.
 
-已删除旧微信桥接页 `/h5pick` 和一次性写库入口 `/api/migrate-regions`，两者现在返回 404。
-
-种子数据维护：`node scripts/seed-categories.js --dry` 先查看计划；`--countries 法国,意大利` 选择国家。API 脚本按名称 upsert；直连 Neon 的 `seed-categories-db.js` 保留作网络受阻时的维护入口，连接从 `NEON_URL` 读取。
-
-提交动机、清理取舍与验证证据见 [历史审查](docs/history-review.md)。
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/replace_music_tracks.sql
+```
