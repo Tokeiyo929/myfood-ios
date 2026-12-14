@@ -117,40 +117,6 @@ test('device playback totals can be read back for the cross-device pull leg', as
   ] });
 });
 
-test('playlist cloud backup: token gate, single-slot upsert and restore roundtrip', async () => {
-  const headers = { 'x-backup-token': 'test-backup-token' };
-  // Missing or wrong tokens are refused before the database is touched;
-  // a valid token with no stored copy is a legitimate first-run 404.
-  assert.equal((await call('/api/music/playlists/backup')).status, 401);
-  assert.equal((await call('/api/music/playlists/backup', 'GET', undefined, { 'x-backup-token': 'wrong' })).status, 401);
-  assert.equal((await call('/api/music/playlists/backup', 'GET', undefined, headers)).status, 404);
-
-  // The server tallies real lists/tracks itself: blank names and empty
-  // bvids never count, mirroring PlaylistBackup's own filters.
-  const payload = JSON.stringify({ version: 1, playlists: [{ name: '夜跑', bvids: ['A', 'B'] }, { name: '  ', bvids: ['C'] }, { name: '空壳', bvids: [] }] });
-  const upload = await call('/api/music/playlists/backup', 'POST', { payload }, headers);
-  assert.equal(upload.status, 200, JSON.stringify(errors));
-  assert.equal(upload.body.lists, 1);
-  assert.equal(upload.body.tracks, 2);
-  assert.equal(upload.body.size, payload.length);
-  assert.ok(upload.body.updated_at);
-
-  // A second upload overwrites the one slot per token; GET hands the
-  // original text back untouched.
-  const second = JSON.stringify({ version: 1, playlists: [{ name: '晨骑', bvids: ['C'] }] });
-  assert.equal((await call('/api/music/playlists/backup', 'POST', { payload: second }, headers)).status, 200);
-  const restore = await call('/api/music/playlists/backup', 'GET', undefined, headers);
-  assert.equal(restore.status, 200);
-  assert.equal(restore.body.payload, second);
-  assert.equal(restore.body.lists, 1);
-  assert.equal(restore.body.tracks, 1);
-
-  // Junk payloads are refused wholesale, never stored.
-  assert.equal((await call('/api/music/playlists/backup', 'POST', { payload: 'not json' }, headers)).status, 400);
-  assert.equal((await call('/api/music/playlists/backup', 'POST', { payload: JSON.stringify({ version: 2, playlists: [] }) }, headers)).status, 400);
-  assert.equal((await call('/api/music/playlists/backup', 'POST', { payload: JSON.stringify({ version: 1, playlists: [{ name: '空', bvids: [] }] }) }, headers)).status, 400);
-});
-
 test('version refresh retains stale cache only after a successful fetch', async () => {
   remote = () => new Response(null, { status: 403 });
   assert.equal((await call('/api/version')).status, 500);

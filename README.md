@@ -24,7 +24,7 @@ GitHub Actions 执行相同回归与打包检查，不执行数据库迁移或�
 - `COS_SECRET_ID` / `COS_SECRET_KEY`：图片签名、上传、列表与删除。
 - `GITHUB_TOKEN`：查询 iOS 最新 release，避免共享出口的匿名 API 限额。
 - `CLEANUP_TOKEN`：手动清理需匹配 `X-Cleanup-Token`；未配置时拒绝调用。
-- `PLAYLIST_BACKUP_TOKEN`：歌单云备份口令（iOS 离线缓存页"云端备份"填同一个），随 `x-backup-token` 头对比；未配置时全部 401。当前线上值为 `ytmbk-414e20d2f1d4`。
+- `PLAYLIST_BACKUP_TOKEN`：设备播放次数同步口令（iOS 离线缓存页"本机播放次数"填同一个），随 `x-backup-token` 头对比；未配置时全部 401。当前线上值为 `ytmbk-414e20d2f1d4`。
 
 凭证不写入仓库。开发使用 `npm run dev`；正式发布使用现有 Cloudflare 部署流程或 `npm run deploy`。
 
@@ -55,9 +55,9 @@ npm run db:migrate
 
 ## YouTube Music remote catalog
 
-The iOS player keeps its catalog on-device and resolves media from Bilibili. To sync play counts, it sends absolute per-video totals to the authenticated device-plays endpoint using the existing cloud backup passcode. Counts are scoped to the single device using the passcode.
+The iOS player keeps its catalog on-device and resolves media from Bilibili. To sync play counts, it sends absolute per-video totals to the authenticated device-plays endpoint using the device sync passcode. Counts are scoped to the single device using the passcode.
 
-For an existing deployment, deploy the Worker before applying the music migration. The migration creates the two-column play count table and drops the retired catalog table. Playlist backups use a separate table.
+For an existing deployment, deploy the Worker before applying the music migration. The migration creates the two-column play count table and drops the retired catalog table. The retired playlist backup table is dropped by `migrations/drop-playlist-backups.sql`.
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/replace_music_tracks.sql
