@@ -196,6 +196,11 @@ enum TestFixture {
 enum CoreRegression {
     @MainActor
     static func run(report: (Bool, String) -> Void) async throws {
+        // autoTest 进程里 SwiftUI 首帧的列表/地图 task 也挂在此 actor 上：不清刷新标记，
+        // 其后台 loadData 会随时乱入 /api/config、/api/foods，数坏下面的请求计数断言
+        // （CoreTests 无 UI 故不受影响）
+        AppModel.shared.history.needsRefresh = false
+        AppModel.shared.foodMap.needsRefresh = false
         let config = try AppConfig(raw: TestFixture.config)
         report(config.flavorScale["default"] == 50 && config.defaultPreference == "偏好吃", "配置使用服务端刻度和默认偏好")
         report(FoodFreshness.allCases.map(\.rawValue) == ["日清", "短保", "冻转鲜", "长保"], "新鲜度四选项与 worker 对齐")
