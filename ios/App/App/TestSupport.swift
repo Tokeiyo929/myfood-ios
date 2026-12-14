@@ -168,6 +168,10 @@ enum TestFixture {
             let fmt = DateFormatter()
             fmt.dateFormat = "yyyy-MM-dd"
             body["modify_at"] = [fmt.string(from: Date())]
+            // 镜像服务端 INSERT 后加列默认值（'[]'/''）：真实服务端 GET 必带全列，fixture 同样补齐
+            if body["nutrition_flags"] == nil { body["nutrition_flags"] = [] }
+            if body["weight_g"] == nil { body["weight_g"] = "" }
+            if body["companions"] == nil { body["companions"] = "" }
             foods.append(body)
             return (200, ["id": id])
         }
