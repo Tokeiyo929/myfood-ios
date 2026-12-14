@@ -16,10 +16,13 @@ const CONFIG = {
   flavors: ["酸", "甜", "苦", "辣", "咸"],
   // 货架新鲜度分类，单选、可清空（空串表示未选择）
   freshness: ["日清", "短保", "冻转鲜", "长保"],
+  // 营养标记，多选（高糖/高油为不利标记，高蛋白为有利标记）
+  nutritionFlags: ["高糖", "高油", "高蛋白"],
 };
 
 const PREFERENCE_VALUES = new Set(Object.values(CONFIG.preferences).map(item => item.value));
 const FRESHNESS_VALUES = new Set([...CONFIG.freshness, ""]);
+const NUTRITION_FLAGS = new Set(CONFIG.nutritionFlags);
 const EXIF_LIMITS = { ifdEntries: 64, gpsEntries: 32, asciiLength: 256 };
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -345,6 +348,7 @@ async function foodFromRow(env, r) {
     ingredients: JSON.parse(r.ingredients),
     flavors: JSON.parse(r.flavors),
     categories: JSON.parse(r.categories),
+    nutrition_flags: JSON.parse(r.nutrition_flags),
     image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
     image_metadata: JSON.parse(r.image_metadata),
     category_rank: JSON.parse(r.category_rank),
@@ -404,10 +408,13 @@ async function latestRelease(env) {
 async function initSchema(sql) {
   // One round trip to initialize a fresh database; legacy upgrades live in migrations/.
   await sql`DO $schema$ BEGIN
-    CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '[]', worth_it VARCHAR(4) NOT NULL DEFAULT '', freshness VARCHAR(8) NOT NULL DEFAULT '', category_rank TEXT NOT NULL DEFAULT '{}', origin_country VARCHAR(255) NOT NULL DEFAULT '', manufacturer VARCHAR(255) NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS foods (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL, brand_name VARCHAR(255) NOT NULL DEFAULT '', price JSONB, categories TEXT NOT NULL DEFAULT '[]', ingredients TEXT NOT NULL, flavors TEXT NOT NULL, preference VARCHAR(32) NOT NULL, modify_at TEXT NOT NULL DEFAULT '[]', image_path VARCHAR(500) NOT NULL DEFAULT '', image_metadata TEXT NOT NULL DEFAULT '{}', client_key VARCHAR(64) NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '[]', worth_it VARCHAR(4) NOT NULL DEFAULT '', freshness VARCHAR(8) NOT NULL DEFAULT '', category_rank TEXT NOT NULL DEFAULT '{}', origin_country VARCHAR(255) NOT NULL DEFAULT '', manufacturer VARCHAR(255) NOT NULL DEFAULT '', nutrition_flags TEXT NOT NULL DEFAULT '[]', weight_g VARCHAR(32) NOT NULL DEFAULT '', companions VARCHAR(255) NOT NULL DEFAULT '');
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS freshness VARCHAR(8) NOT NULL DEFAULT '';
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS origin_country VARCHAR(255) NOT NULL DEFAULT '';
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS manufacturer VARCHAR(255) NOT NULL DEFAULT '';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS nutrition_flags TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS weight_g VARCHAR(32) NOT NULL DEFAULT '';
+    ALTER TABLE foods ADD COLUMN IF NOT EXISTS companions VARCHAR(255) NOT NULL DEFAULT '';
     CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> '';
     CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL);
@@ -444,7 +451,7 @@ export default {
     try {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
       if (path === "/api/config") {
-        return json({ pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors, freshness: CONFIG.freshness });
+        return json({ pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors, freshness: CONFIG.freshness, nutritionFlags: CONFIG.nutritionFlags });
       }
       if (path === "/api/version") {
         return json(await latestRelease(env));
@@ -566,7 +573,7 @@ export default {
         const filters = [];
         if (search) {
           params.push(`%${search}%`);
-          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
+          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR companions ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
         }
         if (category) {
           params.push(category);
@@ -575,7 +582,7 @@ export default {
         const lastModified = "(modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1))";
         if (today) filters.push(`${lastModified} = to_char(now(), 'YYYY-MM-DD')`);
         const base = filters.length ? `FROM foods WHERE ${filters.join(" AND ")}` : "FROM foods";
-        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer ${base} ORDER BY ${lastModified} DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer, nutrition_flags, weight_g, companions ${base} ORDER BY ${lastModified} DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
         let total = Number(rows[0]?.total ?? 0);
         if (!rows.length && offset > 0) {
           total = Number((await sql.query(`SELECT COUNT(*) AS total ${base}`, params))[0].total);
@@ -587,7 +594,7 @@ export default {
         const id = Number(path.split("/").pop());
         if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         await ensureSchema(sql);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer FROM foods WHERE id = ${id}`, []);
+        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer, nutrition_flags, weight_g, companions FROM foods WHERE id = ${id}`, []);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0]));
       }
@@ -651,14 +658,15 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (item.freshness != null && !FRESHNESS_VALUES.has(item.freshness)) return json({ error: "invalid freshness" }, 400);
-        if (["name", "brand_name", "image_path", "origin_country", "manufacturer"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (["name", "brand_name", "image_path", "origin_country", "manufacturer", "weight_g", "companions"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
+        if (item.nutrition_flags != null && (!Array.isArray(item.nutrition_flags) || item.nutrition_flags.some(flag => !NUTRITION_FLAGS.has(flag)))) return json({ error: "invalid nutrition flags" }, 400);
         const price = normalizePrice(item.price);
         if (price === undefined) return json({ error: "invalid price" }, 400);
         const clientKey = typeof item.client_key === "string" ? item.client_key.trim() : "";
         if (clientKey.length > 64) return json({ error: "client_key too long" }, 400);
         await ensureSchema(sql);
-        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, freshness, modify_at, comment, image_path, image_metadata, client_key, origin_country, manufacturer) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${worthItValue(item.worth_it)}, ${item.freshness ?? ""}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}, ${item.origin_country || ""}, ${item.manufacturer || ""}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
+        const rows = await sql`INSERT INTO foods (name, brand_name, price, categories, ingredients, flavors, preference, worth_it, freshness, modify_at, comment, image_path, image_metadata, client_key, origin_country, manufacturer, nutrition_flags, weight_g, companions) VALUES (${item.name || ""}, ${item.brand_name || ""}, ${price}, ${JSON.stringify(item.categories)}, ${JSON.stringify(item.ingredients)}, ${JSON.stringify(item.flavors)}, ${item.preference}, ${worthItValue(item.worth_it)}, ${item.freshness ?? ""}, jsonb_build_array(to_char(now(), 'YYYY-MM-DD'))::text, ${JSON.stringify(item.comment || [])}, ${item.image_path || ""}, ${JSON.stringify(item.image_metadata || {})}, ${clientKey}, ${item.origin_country || ""}, ${item.manufacturer || ""}, ${JSON.stringify(item.nutrition_flags ?? [])}, ${item.weight_g ?? ""}, ${item.companions ?? ""}) ON CONFLICT (client_key) WHERE client_key <> '' DO NOTHING RETURNING id`;
         let newId = rows[0] ? rows[0].id : null;
         if (newId === null && clientKey) {
           const existing = await sql`SELECT id FROM foods WHERE client_key = ${clientKey}`;
@@ -673,8 +681,9 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         const f = item.fields !== undefined ? item.fields : { comment: item.comment };
         if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference !== undefined && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
-        if (["name", "brand_name", "image_path", "origin_country", "manufacturer"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (["name", "brand_name", "image_path", "origin_country", "manufacturer", "weight_g", "companions"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] !== undefined && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
+        if (f.nutrition_flags !== undefined && f.nutrition_flags !== null && (!Array.isArray(f.nutrition_flags) || f.nutrition_flags.some(flag => !NUTRITION_FLAGS.has(flag)))) return json({ error: "invalid nutrition flags" }, 400);
         if (f.image_metadata !== undefined && (!f.image_metadata || typeof f.image_metadata !== "object" || Array.isArray(f.image_metadata))) return json({ error: "invalid image metadata" }, 400);
         if (f.category_rank !== undefined && (!f.category_rank || typeof f.category_rank !== "object" || Array.isArray(f.category_rank))) return json({ error: "invalid category rank" }, 400);
         if (f.worth_it !== undefined && f.worth_it !== null && typeof f.worth_it !== "boolean") return json({ error: "invalid worth_it" }, 400);
@@ -700,6 +709,9 @@ export default {
           ["image_path", f.image_path],
           ["image_metadata", f.image_metadata !== undefined ? JSON.stringify(f.image_metadata) : undefined],
           ["category_rank", f.category_rank !== undefined ? JSON.stringify(f.category_rank) : undefined],
+          ["nutrition_flags", f.nutrition_flags !== undefined ? JSON.stringify(f.nutrition_flags ?? []) : undefined],
+          ["weight_g", f.weight_g !== undefined ? (f.weight_g ?? "") : undefined],
+          ["companions", f.companions !== undefined ? (f.companions ?? "") : undefined],
         ].filter(column => column[1] !== undefined);
         if (!columnValues.length) return json({ error: "fields required" }, 400);
         const assignments = columnValues.map((column, index) => column[0] + " = $" + (index + 2)).join(", ");

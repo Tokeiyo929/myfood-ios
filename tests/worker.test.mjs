@@ -69,6 +69,7 @@ test('config and version need no database; version is cached', async () => {
   assert.equal(config.body.image.quality, 0.5);
   assert.equal(config.body.preferences.good.value, '偏好吃');
   assert.deepEqual(config.body.freshness, ['日清', '短保', '冻转鲜', '长保']);
+  assert.deepEqual(config.body.nutritionFlags, ['高糖', '高油', '高蛋白']);
   assert.deepEqual((await call('/api/version')).body, { build: 123, tag: 'ipa-123' });
   await call('/api/version');
   assert.equal(requests.length, 1);
@@ -166,6 +167,9 @@ test('food create/read, client_key idempotency and DELETE', async () => {
   assert.equal(result.body.freshness, '日清');
   assert.equal(result.body.origin_country, '');
   assert.equal(result.body.manufacturer, '');
+  assert.deepEqual(result.body.nutrition_flags, []);
+  assert.equal(result.body.weight_g, '');
+  assert.equal(result.body.companions, '');
   assert.equal(result.body.repurchase, 0);
   assert.equal(result.body.modify_at.length, 1);
   assert.equal((await call(`/api/foods/${id}`, 'DELETE')).status, 200);
@@ -200,6 +204,23 @@ test('partial PATCH and legacy comment PATCH preserve omitted fields', async () 
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: '' } })).status, 200);
   assert.equal((await call(`/api/foods/${id}`)).body.origin_country, '');
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: 1 } })).status, 400);
+  // 营养标记/克重/同伴：写、清、非法值与类型
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { nutrition_flags: ['高糖', '高蛋白'], weight_g: '200', companions: '老婆、老张' } })).status, 200);
+  let extended = (await call(`/api/foods/${id}`)).body;
+  assert.deepEqual(extended.nutrition_flags, ['高糖', '高蛋白']);
+  assert.equal(extended.weight_g, '200');
+  assert.equal(extended.companions, '老婆、老张');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { nutrition_flags: [], weight_g: '', companions: '' } })).status, 200);
+  extended = (await call(`/api/foods/${id}`)).body;
+  assert.deepEqual(extended.nutrition_flags, []);
+  assert.equal(extended.weight_g, '');
+  assert.equal(extended.companions, '');
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { nutrition_flags: ['有毒'] } })).status, 400);
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { nutrition_flags: '高糖' } })).status, 400);
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { weight_g: 200 } })).status, 400);
+  assert.equal((await call('/api/foods', 'POST', food({ client_key: 'bad-flags', nutrition_flags: ['有毒'] }))).status, 400);
+  const flaggedId = (await call('/api/foods', 'POST', food({ client_key: 'good-flags', nutrition_flags: ['高油'] }))).body.id;
+  assert.deepEqual((await call(`/api/foods/${flaggedId}`)).body.nutrition_flags, ['高油']);
 });
 
 test('rank-only PATCH does not count as repurchase; other saves append today once', async () => {
@@ -245,6 +266,8 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   assert.equal((await call('/api/foods?search=明治')).body.total, 1);
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { origin_country: '日本' } })).status, 200);
   assert.equal((await call('/api/foods?search=日本')).body.total, 1);
+  assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { companions: '老张' } })).status, 200);
+  assert.equal((await call('/api/foods?search=老张')).body.total, 1);
 });
 
 test('categories and ingredients upsert, search and pagination', async () => {
@@ -269,6 +292,9 @@ test('bootstrap coalesces concurrent requests and does not migrate existing data
   assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS freshness/);
   assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS origin_country/);
   assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS manufacturer/);
+  assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS nutrition_flags/);
+  assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS weight_g/);
+  assert.match(schema, /ALTER TABLE foods ADD COLUMN IF NOT EXISTS companions/);
   assert.equal(queries.some(query => /UPDATE foods|UPDATE quotes/.test(query)), false);
   app = await loadWorker(); // A new Cloudflare isolate against the same current database.
   assert.equal((await call('/api/foods')).status, 200);
