@@ -289,8 +289,10 @@ enum CoreRegression {
         TestFixture.install()
         let created = try await API.submitFood(["name": "中文🍰", "comment": ["奶油足"], "preference": config.defaultPreference, "freshness": "短保"])
         let id = created["id"] as! Int
-        report((created["nutrition_flags"] as? [Any])?.isEmpty == true && created["weight_g"] as? String == ""
-               && created["companions"] as? String == "", "建档默认：营养标记空数组/克重/同伴空串")
+        // submitFood 只返回 {id}，建档默认值走读回断言（服务端 INSERT 列默认 '[]'/''）
+        let fresh = try await API.getFoodById(id)
+        report((fresh["nutrition_flags"] as? [Any])?.isEmpty == true && fresh["weight_g"] as? String == ""
+               && fresh["companions"] as? String == "", "建档默认：营养标记空数组/克重/同伴空串")
         _ = try await API.updateFoodDetails(id, fields: ["comment": ["修改后的中文🍰"], "worth_it": false, "freshness": "长保",
                                                          "nutrition_flags": ["高糖", "高蛋白"], "weight_g": "150", "companions": "老婆、老张"])
         var food = try await API.getFoodById(id)
