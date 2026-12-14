@@ -156,6 +156,27 @@ enum AutoTest {
         try await waitUntil { !detail.saving }
         saved = try await API.getFoodById(80)
         check(saved["freshness"] as? String == "", "再次保存可清空非必填新鲜度")
+        // 新字段往返：营养标记多选/克重/同伴
+        detail.nutritionFlags = ["高糖", "高蛋白"]
+        detail.weightG = "150"
+        detail.companions = "老婆、老张"
+        detail.saveDetail()
+        try await waitUntil { !detail.saving }
+        saved = try await API.getFoodById(80)
+        check((saved["nutrition_flags"] as? [String]) == ["高糖", "高蛋白"], "表单保存营养标记（按枚举序）")
+        check(saved["weight_g"] as? String == "150", "表单保存克重")
+        check(saved["companions"] as? String == "老婆、老张", "表单保存同伴")
+        detail.weightG = "abc"
+        detail.saveDetail()
+        check(detail.toast == "克重无效" && !detail.saving, "克重非数字拦截不发起保存")
+        detail.nutritionFlags = []
+        detail.weightG = ""
+        detail.companions = ""
+        detail.saveDetail()
+        try await waitUntil { !detail.saving }
+        saved = try await API.getFoodById(80)
+        check((saved["nutrition_flags"] as? [Any])?.isEmpty == true && saved["weight_g"] as? String == ""
+              && saved["companions"] as? String == "", "再次保存可清空非必填新字段")
 
         let image = await RemoteImageModel.shared.load(API.imageUrl("myfood/regression.png"))
         check(image != nil, "图片通过 fixture 会话加载和解码")

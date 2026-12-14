@@ -101,6 +101,23 @@ enum FoodFreshness: String, CaseIterable, Identifiable {
     }
 }
 
+// 营养标记：多选、可全部取消。值与 worker CONFIG.nutritionFlags 对齐；高蛋白正向、高糖/高油警示（UI 决定配色）
+enum NutritionFlag: String, CaseIterable, Identifiable {
+    case sugar = "高糖"
+    case oil = "高油"
+    case protein = "高蛋白"
+
+    var id: String { rawValue }
+    var label: String { rawValue }
+    // 选中底色：高蛋白绿、其余红
+    var isGood: Bool { self == .protein }
+
+    // 多选解析：只保留合法枚举值，历史/异常项直接丢弃
+    static func normalizeList(_ value: Any?) -> [String] {
+        (value as? [Any])?.compactMap { ($0 as? String).flatMap(NutritionFlag.init)?.rawValue } ?? []
+    }
+}
+
 struct CommentDraft {
     var comments: [String] = []
     var editingIndex: Int?

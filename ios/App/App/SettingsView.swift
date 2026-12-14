@@ -280,13 +280,13 @@ struct SettingsView: View {
         .task { await model.checkVersion() }
     }
 
-    // 时令蔬菜入口：静态参考数据，无需网络与配置
+    // 时令果蔬入口：静态参考数据，无需网络与配置
     private var seasonalCard: some View {
         NavigationLink(value: "seasonal") {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("时令蔬菜").font(.system(size: 15, weight: .bold))
-                    Text("本月本地当季收成一览").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text("时令果蔬").font(.system(size: 15, weight: .bold))
+                    Text("本月市场大量上市果蔬一览").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")

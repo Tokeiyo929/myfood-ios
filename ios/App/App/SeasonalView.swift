@@ -1,8 +1,8 @@
 import SwiftUI
 
-// 时令蔬菜参考：香港渔农自然护理署·本地有机农场收成表（静态 JSON 随包分发，离线可用）。
-// 数据特点：香港气候温和，62/64 品种全年当季，仅四季豆缺 10 月、南瓜缺 3 月；
-// 页面重点是按月浏览 + 默认定位当前月，非当季品种置灰标注而非隐藏（全年表本身就是信息）。
+// 时令果蔬参考：大陆市场口径静态 JSON 随包分发，离线可用。
+// 口径：months = 本月市场大量上市期（露地 + 大棚设施综合），含水果与蔬菜；
+// 页面重点是按月浏览 + 默认定位当前月，非当季品种置灰标注而非隐藏。
 struct SeasonalData: Codable {
     struct Crop: Codable { let name: String; let months: [Int] }
     struct Group: Codable { let category: String; let items: [Crop] }
@@ -35,7 +35,7 @@ struct SeasonalView: View {
                         }
                     }
                     Section {
-                        Text("来源：\(data.source)（更新于 \(data.updated)）\n当季 = 本月本地有机农场有收成")
+                        Text("来源：\(data.source)（更新于 \(data.updated)）\n当季 = 本月市场大量上市（露地 + 设施综合）")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -46,7 +46,7 @@ struct SeasonalView: View {
             }
         }
         .background(Color(UIColor.systemBackground))
-        .navigationTitle("时令蔬菜")
+        .navigationTitle("时令果蔬")
         .navigationBarTitleDisplayMode(.inline)
     }
 

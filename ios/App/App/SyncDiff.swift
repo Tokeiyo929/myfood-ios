@@ -49,7 +49,8 @@ enum SyncDiff {
     static let foodDiffFields = ["name", "brand_name", "price", "categories", "ingredients",
                                  "flavors", "preference", "worth_it", "freshness", "comment",
                                  "category_rank", "image_path", "image_metadata",
-                                 "origin_country", "manufacturer"]
+                                 "origin_country", "manufacturer",
+                                 "nutrition_flags", "weight_g", "companions"]
 
     // MARK: 静默拉取远端存暂存（git fetch）；失败静默，保持现有 diff 状态
 
@@ -129,6 +130,10 @@ enum SyncDiff {
         // origin_country/manufacturer 同为后加列，同归一规则
         if out["origin_country"] == nil || out["origin_country"] is NSNull { out["origin_country"] = "" }
         if out["manufacturer"] == nil || out["manufacturer"] is NSNull { out["manufacturer"] = "" }
+        // 营养标记/克重/同伴同为后加列；营养标记缺失按空数组归一（服务端 DEFAULT '[]'）
+        if out["nutrition_flags"] == nil || out["nutrition_flags"] is NSNull { out["nutrition_flags"] = [] as [Any] }
+        if out["weight_g"] == nil || out["weight_g"] is NSNull { out["weight_g"] = "" }
+        if out["companions"] == nil || out["companions"] is NSNull { out["companions"] = "" }
         return out
     }
 
@@ -376,7 +381,8 @@ enum SyncDiff {
                               "ingredients": "原料", "flavors": "味道", "preference": "偏好",
                               "worth_it": "值不值", "freshness": "新鲜度", "comment": "评论", "category_rank": "排名",
                               "image_path": "图片", "image_metadata": "图片信息",
-                              "origin_country": "原产国", "manufacturer": "制造商"]
+                              "origin_country": "原产地", "manufacturer": "制造商",
+                              "nutrition_flags": "营养标记", "weight_g": "克重", "companions": "同伴"]
 
     static func display(_ v: Any) -> String {
         func truncate(_ s: String) -> String { s.count > 80 ? String(s.prefix(80)) + "…" : s }

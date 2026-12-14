@@ -26,6 +26,9 @@ final class DetailViewModel {
     var prevRecordLabel = ""
     var worthIt = "" // "" / "yes" / "no"
     var freshness = "" // FoodFreshness.rawValue / ""（未选择）
+    var nutritionFlags: Set<String> = [] // NutritionFlag.rawValue 集合（多选）
+    var weightG = ""
+    var companions = ""
     var selectedCategory = ""
     var categorySearch = ""
     var categorySuggestions: [String] = []
@@ -134,6 +137,9 @@ final class DetailViewModel {
         prevRecordLabel = Self.prevRecordLabel(f["modify_at"] as? [String])
         worthIt = Self.parseWorth(f["worth_it"])
         freshness = FoodFreshness.normalize(f["freshness"])
+        nutritionFlags = Set(NutritionFlag.normalizeList(f["nutrition_flags"]))
+        weightG = f["weight_g"] as? String ?? ""
+        companions = f["companions"] as? String ?? ""
         selectedCategory = (f["categories"] as? [String])?.first ?? ""
         ingredients = f["ingredients"] as? [[String: Any]] ?? []
         draft = CommentDraft(comments: f["comment"] as? [String] ?? [])
@@ -294,6 +300,11 @@ final class DetailViewModel {
             }
             price = [orig, disc]
         }
+        // 克重：非空须可解析为数字（镜像价格校验风格）；空串=清除
+        let wg = weightG.trimmingCharacters(in: .whitespaces)
+        if !wg.isEmpty && Double(wg) == nil { toast = "克重无效"; return }
+        // 营养标记按枚举声明序输出，保证快照 diff 与服务端存储顺序稳定
+        let flags = NutritionFlag.allCases.map(\.rawValue).filter { nutritionFlags.contains($0) }
         let fields: [String: Any] = [
             "name": name.trimmingCharacters(in: .whitespaces),
             "brand_name": brandName.trimmingCharacters(in: .whitespaces),
@@ -306,6 +317,9 @@ final class DetailViewModel {
             "preference": preference,
             "worth_it": worthIt == "" ? NSNull() : NSNumber(value: worthIt == "yes"),
             "freshness": freshness,
+            "nutrition_flags": flags,
+            "weight_g": wg,
+            "companions": companions.trimmingCharacters(in: .whitespacesAndNewlines),
             "comment": newComments,
         ]
         let id = f["id"] as! Int
@@ -759,13 +773,18 @@ struct DetailView: View {
             }
             field("产品名称", text: $vm.name)
             field("品牌", text: $vm.brandName)
-            field("原产国(选填)", text: $vm.originCountry)
+            field("原产地(选填,如丹东)", text: $vm.originCountry)
             field("制造商(选填)", text: $vm.manufacturer)
+            HStack(spacing: 8) {
+                field("克重(选填,单位克)", text: $vm.weightG, number: true)
+                field("同伴(选填)", text: $vm.companions)
+            }
             HStack(spacing: 8) {
                 field("原价", text: $vm.priceOrig, number: true)
                 field("折扣价(选填)", text: $vm.priceDisc, number: true)
             }
             freshnessPicker(vm)
+            nutritionFlagsPicker(vm)
             HStack(spacing: 8) {
                 Text("值不值得").font(.system(size: 14, weight: .bold))
                 Button {
@@ -954,9 +973,49 @@ struct DetailView: View {
                         .background(selected ? Theme.primary : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Theme.primary : Color(.separator)))
                     }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新鲜度 \(item.label)")
+                .accessibilityHint(selected ? "再次轻点清除选择" : "选择\(item.label)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    // 营养标记多选：高糖/高油选中红色、高蛋白选中绿色，未选中三者同款中性灰；再次轻点取消
+    private func nutritionFlagsPicker(_ vm: DetailViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("营养标记").font(.system(size: 14, weight: .bold))
+                Text("选填,可多选").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), alignment: .leading)], alignment: .leading, spacing: 8) {
+                ForEach(NutritionFlag.allCases) { item in
+                    let selected = vm.nutritionFlags.contains(item.rawValue)
+                    Button {
+                        if selected {
+                            vm.nutritionFlags.remove(item.rawValue)
+                        } else {
+                            vm.nutritionFlags.insert(item.rawValue)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if selected {
+                                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                            }
+                            Text(item.label)
+                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(selected ? Color.white : Theme.primary)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(selected ? (item.isGood ? Theme.excellent : Theme.bad) : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? (item.isGood ? Theme.excellent : Theme.bad) : Color(.separator)))
+                    }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("新鲜度 \(item.label)")
-                    .accessibilityHint(selected ? "再次轻点清除选择" : "选择\(item.label)")
+                    .accessibilityLabel("营养标记 \(item.label)")
+                    .accessibilityHint(selected ? "再次轻点取消标记" : "标记\(item.label)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }

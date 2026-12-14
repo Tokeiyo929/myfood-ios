@@ -289,13 +289,20 @@ enum CoreRegression {
         TestFixture.install()
         let created = try await API.submitFood(["name": "中文🍰", "comment": ["奶油足"], "preference": config.defaultPreference, "freshness": "短保"])
         let id = created["id"] as! Int
-        _ = try await API.updateFoodDetails(id, fields: ["comment": ["修改后的中文🍰"], "worth_it": false, "freshness": "长保"])
+        report((created["nutrition_flags"] as? [Any])?.isEmpty == true && created["weight_g"] as? String == ""
+               && created["companions"] as? String == "", "建档默认：营养标记空数组/克重/同伴空串")
+        _ = try await API.updateFoodDetails(id, fields: ["comment": ["修改后的中文🍰"], "worth_it": false, "freshness": "长保",
+                                                         "nutrition_flags": ["高糖", "高蛋白"], "weight_g": "150", "companions": "老婆、老张"])
         var food = try await API.getFoodById(id)
         report(food["comment"] as? [String] == ["修改后的中文🍰"] && food["worth_it"] as? String == "no"
                && food["freshness"] as? String == "长保", "JSON中文/worth/新鲜度读写往返")
-        _ = try await API.updateFoodDetails(id, fields: ["freshness": ""])
+        report((food["nutrition_flags"] as? [String]) == ["高糖", "高蛋白"] && food["weight_g"] as? String == "150"
+               && food["companions"] as? String == "老婆、老张", "营养标记/克重/同伴读写往返")
+        _ = try await API.updateFoodDetails(id, fields: ["freshness": "", "nutrition_flags": [], "weight_g": "", "companions": ""])
         food = try await API.getFoodById(id)
         report(food["freshness"] as? String == "", "新鲜度可清空为非必填")
+        report((food["nutrition_flags"] as? [Any])?.isEmpty == true && food["weight_g"] as? String == ""
+               && food["companions"] as? String == "", "营养标记/克重/同伴可清空为非必填")
         _ = try await API.deleteFood(id)
         report(TestFixture.foods.count == 80, "隔离测试记录清理完成")
 
@@ -310,10 +317,11 @@ enum CoreRegression {
         report(oversea.lat == 35.68 && oversea.lng == 139.76, "境外坐标不纠偏")
         let older = ["id": 7, "name": "旧记录", "modify_at": ["2026-11-01"]] as [String: Any]
         let newer = ["id": 9, "name": "新记录", "modify_at": ["2026-11-03"]] as [String: Any]
-        let localNew = ["id": -1, "name": "离线新档", "modify_at": [OfflineStore.todayString()]] as [String: Any]
+        let localNew = ["id": -1, "name": "离线新档", "companions": "老婆、老张", "modify_at": [OfflineStore.todayString()]] as [String: Any]
         OfflineStore.mergeRecords([older, newer, localNew])
         report(OfflineStore.cachedRecords().map { $0["id"] as! Int } == [-1, 9, 7], "缓存排序：本地新档置顶再按修改日期倒序")
         report(OfflineStore.searchRecords("离线").map { $0["id"] as! Int } == [-1], "本地搜索命中名称")
+        report(OfflineStore.searchRecords("老张").map { $0["id"] as! Int } == [-1], "本地搜索命中同伴")
         report(OfflineStore.record(id: 7)?["name"] as? String == "旧记录", "按 id 读缓存")
         OfflineStore.removeRecord(id: 7)
         report(OfflineStore.record(id: 7) == nil, "删除缓存记录")
@@ -398,21 +406,23 @@ enum CoreRegression {
         FixtureProtocol.handler = TestFixture.respond
         let diffFoods = try await API.getAllFoods(limit: 50)
         OfflineStore.mergeRecords(diffFoods) // 应用内 records 缓存始终保有上次同步的数据
-        // 升级兼容：旧 synced.json 没有后加列（freshness/origin_country/manufacturer），远端默认空串不得被误报成"远端更新"
+        // 升级兼容：旧 synced.json 没有后加列（freshness/origin_country/manufacturer/nutrition_flags/weight_g/companions），远端默认值不得被误报成"远端更新"
         var legacyFoods: [String: Any] = [:]
         for r in diffFoods {
             var normalized = SyncDiff.normalizeFood(r)
-            for key in ["freshness", "origin_country", "manufacturer"] { normalized.removeValue(forKey: key) }
+            for key in ["freshness", "origin_country", "manufacturer", "nutrition_flags", "weight_g", "companions"] { normalized.removeValue(forKey: key) }
             if let id = r["id"] as? Int { legacyFoods[String(id)] = normalized }
         }
         OfflineStore.saveJSONSync(["foods": legacyFoods], name: "synced.json")
         SyncDiff.stashRemote(foods: diffFoods)
-        report(!SyncDiff.compute().hasDiff, "旧快照缺 freshness 不误报远端更新")
+        report(!SyncDiff.compute().hasDiff, "旧快照缺后加列不误报远端更新")
         SyncDiff.clearStash()
         SyncDiff.rebuildSnapshot(foods: diffFoods)
         SyncDiff.stashRemote(foods: diffFoods)
         report(!SyncDiff.compute().hasDiff, "快照初始化后本地与远端无差异")
-        report(SyncDiff.fieldLabels["freshness"] == "新鲜度" && SyncDiff.fieldLabels["origin_country"] == "原产国" && SyncDiff.fieldLabels["manufacturer"] == "制造商", "冲突明细展示后加列中文名")
+        report(SyncDiff.fieldLabels["freshness"] == "新鲜度" && SyncDiff.fieldLabels["origin_country"] == "原产地"
+               && SyncDiff.fieldLabels["manufacturer"] == "制造商" && SyncDiff.fieldLabels["nutrition_flags"] == "营养标记"
+               && SyncDiff.fieldLabels["weight_g"] == "克重" && SyncDiff.fieldLabels["companions"] == "同伴", "冲突明细展示后加列中文名")
         if let idx = TestFixture.foods.firstIndex(where: { $0["id"] as? Int == 5 }) {
             TestFixture.foods[idx]["freshness"] = "长保"
         }
