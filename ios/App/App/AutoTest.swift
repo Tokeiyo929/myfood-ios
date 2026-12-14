@@ -23,12 +23,6 @@ enum AutoTest {
             }
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                // CoreRegression 是隔离编译目标（不含 MyFoodApp.swift），清刷新标记只能在
-                // 这里的 app 侧做：autoTest 进程里 SwiftUI 首帧的列表/地图 task 也挂主 actor，
-                // 不清 needsRefresh，其后台 loadData 会随时乱入 /api/config、/api/foods，
-                // 数坏 CoreRegression 里的请求计数断言
-                AppModel.shared.history.needsRefresh = false
-                AppModel.shared.foodMap.needsRefresh = false
                 try await CoreRegression.run(report: check)
                 try await uiRegression(check: check)
                 check(DetailViewModel.parseWorth("yes") == "yes", "worth yes")

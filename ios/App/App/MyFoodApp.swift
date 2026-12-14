@@ -15,6 +15,13 @@ struct MyFoodApp: App {
         } else {
             Self.startSync()
         }
+        // 清刷新标记必须在一切 SwiftUI task 之前：autoTest 进程里首帧列表/地图的
+        // .task 与 RootView.task 竞争主 actor，若仍挂 needsRefresh 会随时乱入
+        // /api/config、/api/foods，数坏 CoreRegression 的请求计数断言（放 init 无竞态）
+        if AutoTest.enabled {
+            AppModel.shared.history.needsRefresh = false
+            AppModel.shared.foodMap.needsRefresh = false
+        }
         #else
         Self.startSync()
         #endif

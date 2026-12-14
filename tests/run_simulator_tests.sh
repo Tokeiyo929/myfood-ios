@@ -35,8 +35,9 @@ for ((second=0; second<180; second++)); do
   sleep 1
 done
 test -f "$directory/done.txt" || { echo "Test timed out" >&2; exit 1; }
-test "$(cat "$directory/done.txt")" = PASS
-grep -qx 'RESULT: ALL PASS' "$directory/result.txt"
+test "$(cat "$directory/done.txt")" = PASS || { echo "done.txt: $(cat "$directory/done.txt")" >&2; exit 1; }
+# 失败必须打出 result.txt（set -e 下裸 grep 失败会静默退出，丢掉全部诊断）
+grep -qx 'RESULT: ALL PASS' "$directory/result.txt" || { cat "$directory/result.txt" >&2; exit 1; }
 if grep -q '^FAIL' "$directory/result.txt"; then cat "$directory/result.txt"; exit 1; fi
 for name in $names; do test -s "$mode/$name.png"; done
 # 即使已写 PASS，随后异常退出或挂起仍必须失败。
