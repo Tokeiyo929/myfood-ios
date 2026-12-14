@@ -102,6 +102,21 @@ test('device playback totals are authenticated, cumulative, and idempotent', asy
   assert.equal((await db.query("SELECT to_regclass('public.music_tracks') AS old")).rows[0].old, null);
 });
 
+test('device playback totals can be read back for the cross-device pull leg', async () => {
+  const url = '/api/music/device-plays';
+  const headers = { 'x-backup-token': 'test-backup-token' };
+  assert.equal((await call(url)).status, 401);
+  assert.equal((await call(url, 'GET', undefined, { 'x-backup-token': 'wrong' })).status, 401);
+  await call(url, 'POST', { items: [{ video_id: 'BV1d6Et6WE8E', play_count: 2 }] }, headers);
+  await call(url, 'POST', { items: [{ video_id: 'BV11113zgENH', play_count: 7 }] }, headers);
+  const pulled = await call(url, 'GET', undefined, headers);
+  assert.equal(pulled.status, 200);
+  assert.deepEqual(pulled.body, { items: [
+    { video_id: 'BV11113zgENH', play_count: 7 },
+    { video_id: 'BV1d6Et6WE8E', play_count: 2 },
+  ] });
+});
+
 test('playlist cloud backup: token gate, single-slot upsert and restore roundtrip', async () => {
   const headers = { 'x-backup-token': 'test-backup-token' };
   // Missing or wrong tokens are refused before the database is touched;

@@ -462,6 +462,17 @@ export default {
 
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
+      // 播放次数回读（闭环另一半）：POST 上报走单调 max upsert，GET 取回
+      // 跨设备合并后的聚合，供重装/新机把计数拉回本地。同一 token 门禁；
+      // int8 以 int 输出（本地计数本来就是 Int，字面量直接可用）。
+      if (path === "/api/music/device-plays" && request.method === "GET") {
+        const token = (env.PLAYLIST_BACKUP_TOKEN || "").trim();
+        const presented = (request.headers.get("x-backup-token") || "").trim();
+        if (!token || token !== presented) return json({ error: "unauthorized" }, 401);
+        await ensureSchema(sql);
+        const rows = await sql`SELECT video_id, play_count::int AS play_count FROM music_play_counts ORDER BY video_id`;
+        return json({ items: rows });
+      }
       if (path === "/api/music/device-plays" && request.method === "POST") {
         const token = (env.PLAYLIST_BACKUP_TOKEN || "").trim();
         const presented = (request.headers.get("x-backup-token") || "").trim();
