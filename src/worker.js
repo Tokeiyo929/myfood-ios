@@ -335,6 +335,46 @@ async function cosPut(env, key, body, contentType) {
   }
 }
 
+const FOOD_COLUMNS = "id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer, nutrition_flags, weight_g, companions";
+const FOOD_TEXT_FIELDS = ["name", "brand_name", "image_path", "origin_country", "manufacturer", "weight_g", "companions"];
+
+function validFoodText(fields, creating) {
+  if (FOOD_TEXT_FIELDS.some(key => fields[key] !== undefined && !(creating && fields[key] === null) && typeof fields[key] !== "string")) return false;
+  const weight = fields.weight_g;
+  return !weight || (/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(weight.trim()) && Number.isFinite(Number(weight)));
+}
+
+// 与离线 contains 一致。先转义 ILIKE 的特殊字符，再添加两端通配符。
+function containsPattern(text) {
+  return "%" + text.replace(/[\\%_]/g, "\\$&") + "%";
+}
+
+function pagination(params, defaultLimit, maxLimit) {
+  const page = Math.max(1, Number(params.get("page") || 1));
+  const requested = Number(params.get("limit") || defaultLimit);
+  if (!Number.isSafeInteger(page) || !Number.isSafeInteger(requested)) return null;
+  const limit = Math.min(maxLimit, Math.max(1, requested || defaultLimit));
+  const offset = (page - 1) * limit;
+  return Number.isSafeInteger(offset) ? { page, limit, offset } : null;
+}
+
+// columns/base/order 只来自固定 SQL 模板。正常翻页一次查询，越界空页单独取总数。
+async function queryPage(sql, { columns, base, order, params, paging }) {
+  const { limit, offset } = paging;
+  const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, ${columns} ${base} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`, params);
+  let total = Number(rows[0]?.total ?? 0);
+  if (!rows.length && offset > 0) {
+    total = Number((await sql.query(`SELECT COUNT(*) AS total ${base}`, params))[0].total);
+  }
+  return { items: rows.map(({ total: _, ...row }) => row), total };
+}
+
+function validDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")) return false;
+  const date = new Date(day + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
+
 async function foodFromRow(env, r) {
   const modifyAt = JSON.parse(r.modify_at);
   const [original = null, discount = null] = r.price ?? [];
@@ -529,17 +569,16 @@ export default {
         return json(r);
       }
       if (path === "/api/foods" && request.method === "GET") {
-        const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
+        const paging = pagination(url.searchParams, CONFIG.pagination.page_size, CONFIG.pagination.max_page_size);
+        if (!paging) return json({ error: "invalid pagination" }, 400);
         const search = (url.searchParams.get("search") || "").trim();
         const category = (url.searchParams.get("category") || "").trim();
         const today = url.searchParams.get("today") === "1";
-        const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || CONFIG.pagination.page_size, 1), CONFIG.pagination.max_page_size);
-        const offset = (page - 1) * limit;
         await ensureSchema(sql);
         const params = [];
         const filters = [];
         if (search) {
-          params.push(`%${search}%`);
+          params.push(containsPattern(search));
           filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR companions ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
         }
         if (category) {
@@ -549,19 +588,15 @@ export default {
         const lastModified = "(modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1))";
         if (today) filters.push(`${lastModified} = to_char(now(), 'YYYY-MM-DD')`);
         const base = filters.length ? `FROM foods WHERE ${filters.join(" AND ")}` : "FROM foods";
-        const rows = await sql.query(`SELECT COUNT(*) OVER() AS total, id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer, nutrition_flags, weight_g, companions ${base} ORDER BY ${lastModified} DESC, id DESC LIMIT ${limit} OFFSET ${offset}`, params);
-        let total = Number(rows[0]?.total ?? 0);
-        if (!rows.length && offset > 0) {
-          total = Number((await sql.query(`SELECT COUNT(*) AS total ${base}`, params))[0].total);
-        }
-        const items = await Promise.all(rows.map(({ total: _, ...r }) => foodFromRow(env, r)));
-        return json({ items, total });
+        const result = await queryPage(sql, { columns: FOOD_COLUMNS, base, order: `${lastModified} DESC, id DESC`, params, paging });
+        const items = await Promise.all(result.items.map(row => foodFromRow(env, row)));
+        return json({ items, total: result.total });
       }
       if (path.startsWith("/api/foods/") && request.method === "GET") {
         const id = Number(path.split("/").pop());
         if (!Number.isInteger(id) || id < 1) return json({ error: "invalid id" }, 400);
         await ensureSchema(sql);
-        const rows = await sql.query(`SELECT id, name, brand_name, price, categories, ingredients, flavors, preference, worth_it, comment, freshness, modify_at, image_path, image_metadata, category_rank, origin_country, manufacturer, nutrition_flags, weight_g, companions FROM foods WHERE id = ${id}`, []);
+        const rows = await sql.query(`SELECT ${FOOD_COLUMNS} FROM foods WHERE id = $1`, [id]);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0]));
       }
@@ -576,28 +611,32 @@ export default {
         if (!items.length) return json({ error: "empty items" }, 400);
         if (items.some(item => !item || typeof item.name !== "string" || (item.parentcategories !== undefined && typeof item.parentcategories !== "string"))) return json({ error: "invalid category" }, 400);
         await ensureSchema(sql);
-        let n = 0;
-        for (const it of items) {
-          const name = (it.name || "").trim();
+        const categories = new Map();
+        let processed = 0;
+        for (const item of items) {
+          const name = item.name.trim();
           if (!name) continue;
-          await sql`INSERT INTO categories (name, parentcategories) VALUES (${name}, ${(it.parentcategories || "").trim()}) ON CONFLICT (name) DO UPDATE SET parentcategories = EXCLUDED.parentcategories`;
-          n += 1;
+          categories.set(name, { name, parentcategories: (item.parentcategories || "").trim() });
+          processed++;
         }
-        return json({ processed: n });
+        if (categories.size) {
+          await sql`INSERT INTO categories (name, parentcategories)
+            SELECT name, parentcategories FROM jsonb_to_recordset(${JSON.stringify([...categories.values()])}::jsonb)
+              AS batch(name text, parentcategories text)
+            ON CONFLICT (name) DO UPDATE SET parentcategories = EXCLUDED.parentcategories`;
+        }
+        return json({ processed });
       }
       if (path === "/api/ingredients" && request.method === "GET") {
         const search = (url.searchParams.get("search") || "").trim();
-        const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
         const pageSize = CONFIG.pagination.ingredient_page_size;
-        const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || pageSize, 1), pageSize);
-        const offset = (page - 1) * limit;
+        const paging = pagination(url.searchParams, pageSize, pageSize);
+        if (!paging) return json({ error: "invalid pagination" }, 400);
         await ensureSchema(sql);
-        const where = search ? "WHERE name ILIKE $1" : "";
-        const params = search ? [`%${search}%`] : [];
-        const totalRes = await sql.query(`SELECT COUNT(*) AS total FROM ingredients ${where}`, params);
-        const total = Number(totalRes[0].total);
-        const rows = await sql.query(`SELECT id, name FROM ingredients ${where} ORDER BY id LIMIT ${limit} OFFSET ${offset}`, params);
-        return json({ items: rows, total, page, limit });
+        const base = search ? "FROM ingredients WHERE name ILIKE $1" : "FROM ingredients";
+        const params = search ? [containsPattern(search)] : [];
+        const result = await queryPage(sql, { columns: "id, name", base, order: "id", params, paging });
+        return json({ ...result, page: paging.page, limit: paging.limit });
       }
       if (path === "/api/upload" && request.method === "POST") {
         const form = await request.formData();
@@ -625,7 +664,7 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (item.freshness != null && !FRESHNESS_VALUES.has(item.freshness)) return json({ error: "invalid freshness" }, 400);
-        if (["name", "brand_name", "image_path", "origin_country", "manufacturer", "weight_g", "companions"].some(key => item[key] != null && typeof item[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (!validFoodText(item, true)) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
         if (item.nutrition_flags != null && (!Array.isArray(item.nutrition_flags) || item.nutrition_flags.some(flag => !NUTRITION_FLAGS.has(flag)))) return json({ error: "invalid nutrition flags" }, 400);
         const price = normalizePrice(item.price);
@@ -648,7 +687,7 @@ export default {
         if (!item || typeof item !== "object" || Array.isArray(item)) return json({ error: "invalid body" }, 400);
         const f = item.fields !== undefined ? item.fields : { comment: item.comment };
         if (!f || typeof f !== "object" || Array.isArray(f) || (f.preference !== undefined && !PREFERENCE_VALUES.has(f.preference))) return json({ error: "invalid fields" }, 400);
-        if (["name", "brand_name", "image_path", "origin_country", "manufacturer", "weight_g", "companions"].some(key => f[key] !== undefined && typeof f[key] !== "string")) return json({ error: "invalid text field" }, 400);
+        if (!validFoodText(f, false)) return json({ error: "invalid text field" }, 400);
         if (["categories", "ingredients", "flavors", "comment"].some(key => f[key] !== undefined && !Array.isArray(f[key]))) return json({ error: "invalid list field" }, 400);
         if (f.nutrition_flags !== undefined && f.nutrition_flags !== null && (!Array.isArray(f.nutrition_flags) || f.nutrition_flags.some(flag => !NUTRITION_FLAGS.has(flag)))) return json({ error: "invalid nutrition flags" }, 400);
         if (f.image_metadata !== undefined && (!f.image_metadata || typeof f.image_metadata !== "object" || Array.isArray(f.image_metadata))) return json({ error: "invalid image metadata" }, 400);
@@ -709,6 +748,7 @@ export default {
         let idx = 1;
         for (const p of points) {
           if (!p || typeof p !== "object") return json({ error: "invalid point" }, 400);
+          if ([p.lat, p.lng, p.ts].some(v => typeof v !== "number" && !(typeof v === "string" && v.trim()))) return json({ error: "invalid point" }, 400);
           const lat = Number(p.lat), lng = Number(p.lng), ts = Number(p.ts);
           if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(ts)) return json({ error: "invalid point" }, 400);
           if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return json({ error: "invalid coordinate" }, 400);
@@ -728,7 +768,7 @@ export default {
       }
       if (path === "/api/tracks" && request.method === "GET") {
         const day = url.searchParams.get("day");
-        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: "day required (YYYY-MM-DD)" }, 400);
+        if (!validDay(day)) return json({ error: "day required (YYYY-MM-DD)" }, 400);
         // 点存 UTC（GPX 模型），"属于哪天"由客户端本地时区推导：tz=本地相对 UTC 的分钟偏移（东八区=480），缺省 0 维持 UTC 切日
         const tz = clampTz(url.searchParams.get("tz"));
         await ensureSchema(sql);

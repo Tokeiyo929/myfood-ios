@@ -25,12 +25,10 @@ async function loadWorker() {
     fetch: async (url, options = {}) => { requests.push({ url: String(url), ...options }); return remote(String(url), options); },
   });
   const module = new SourceTextModule(source, { context });
-  // The worker imports node:crypto for the Bilibili wbi MD5 signature; route
-  // that specifier to the real host crypto so signature assertions can mirror
-  // it, and keep the neon stub for the database shim.
-  await module.link(specifier => specifier === 'node:crypto'
-    ? new SyntheticModule(['createHash'], function () { this.setExport('createHash', createHash); }, { context })
-    : new SyntheticModule(['neon'], function () { this.setExport('neon', () => sql); }, { context }));
+  await module.link(specifier => {
+    assert.equal(specifier, '@neondatabase/serverless');
+    return new SyntheticModule(['neon'], function () { this.setExport('neon', () => sql); }, { context });
+  });
   await module.evaluate();
   return module.namespace.default;
 }
@@ -265,6 +263,56 @@ test('categories and ingredients upsert, search and pagination', async () => {
   assert.deepEqual(list.body.items, []);
 });
 
+test('food and ingredient search treat percent, underscores and backslashes literally', async () => {
+  await create({ name: '70%_黑巧\\A' });
+  await create({ name: '70xx黑巧A', client_key: 'another' });
+  for (const name of ['70%_黑巧\\A', '70xx黑巧A']) await call('/api/ingredients', 'POST', { name });
+  for (const route of ['foods', 'ingredients']) {
+    for (const query of ['%', '_', '\\', '70%_黑巧\\a']) {
+      const result = await call('/api/' + route + '?search=' + encodeURIComponent(query));
+      assert.equal(result.status, 200);
+      assert.equal(result.body.total, 1, route + query);
+      assert.equal(result.body.items[0].name, '70%_黑巧\\A');
+    }
+  }
+});
+
+test('ingredient pages use one query, batch category upserts use one write and keep last value', async () => {
+  await call('/api/ingredients', 'POST', { name: '鲜奶' });
+  const start = queries.length;
+  const page = await call('/api/ingredients?search=奶');
+  assert.equal(queries.length - start, 1);
+  assert.deepEqual(page.body.items, [{ id: 1, name: '鲜奶' }]);
+  const items = [{ name: ' 糕 ' }, { name: '茶' }, { name: '糕', parentcategories: '江苏' }, { name: ' ' }];
+  assert.deepEqual((await call('/api/categories', 'POST', { items })).body, { processed: 3 });
+  assert.equal(queries.length - start, 2);
+  const result = await call('/api/categories');
+  assert.deepEqual(result.body.items.map(row => row.name), ['糕', '茶']);
+  assert.equal(result.body.items[0].parentcategories, '江苏');
+});
+
+test('invalid pagination and non-calendar dates do not reach SQL', async () => {
+  for (const route of ['foods', 'ingredients']) {
+    for (const params of ['page=1.5', 'limit=0.5', 'page=Infinity', 'page=999999999999999999999']) {
+      assert.equal((await call('/api/' + route + '?' + params)).status, 400);
+    }
+  }
+  for (const day of ['2026-02-29', '2026-13-01', '2026-11-31', '0000-01-01']) {
+    assert.equal((await call('/api/tracks?day=' + day)).status, 400);
+  }
+  assert.equal(queries.length, 0);
+  assert.equal((await call('/api/tracks?day=2024-02-29')).status, 200);
+});
+
+test('reject invalid weights consistently on create and edit', async () => {
+  const id = await create({ weight_g: '12.5' });
+  for (const weight_g of ['NaN', 'Infinity', '-2', '十克', '0x42']) {
+    assert.equal((await call('/api/foods', 'POST', food({ weight_g }))).status, 400);
+    assert.equal((await call('/api/foods/' + id, 'PATCH', { fields: { weight_g } })).status, 400);
+  }
+  assert.equal((await call('/api/foods/' + id)).body.weight_g, '12.5');
+});
+
 test('bootstrap coalesces concurrent requests and does not migrate existing data', async () => {
   const results = await Promise.all([call('/api/categories'), call('/api/ingredients'), call('/api/tracks/days')]);
   assert.ok(results.every(result => result.status === 200), JSON.stringify(errors));
@@ -360,6 +408,9 @@ test('track batches, sorted day read and day counts', async () => {
   assert.deepEqual((await call('/api/tracks/days')).body.days, [{ day: '2026-11-09', points: 2 }]);
   for (const body of [{ points: [] }, { points: [null] }, { points: [{ lat: 91, lng: 1, ts: 1 }] }, { points: [{ lat: 1, lng: 1, ts: 1, acc: -1 }] }, { points: Array(501).fill(points[0]) }]) {
     assert.equal((await call('/api/tracks', 'POST', body)).status, 400);
+  }
+  for (const bad of [{ lat: null }, { lng: false }, { ts: " " }]) {
+    assert.equal((await call('/api/tracks', 'POST', { points: [{ ...points[0], ...bad }] })).status, 400);
   }
   // tz 按客户端本地时区切日（GPX 模型：点存 UTC，日由消费端推导）；UTC+8 的 UTC 17:00 属于本地次日
   const tzPoint = [{ lat: 2, lng: 2, ts: Date.UTC(2026, 10, 8, 17), acc: 5 }];
