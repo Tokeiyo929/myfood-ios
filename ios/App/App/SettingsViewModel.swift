@@ -5,7 +5,7 @@ import SwiftUI
 final class SettingsViewModel {
     var syncing = false
     var syncStatus = "检查本地与远端的差异…"
-    // git 式差异状态：↑本地待推送 / ↓远端更新 / ⚠冲突；无差异时同步按钮置灰
+    // git 式差异状态：↑本地待推送 / ↓远端更新 / ⚠冲突
     var diff = SyncDiffState()
     var showResolver = false
     // 构建号 = CI run 号（CI 注入 CFBundleVersion）；远端号来自 worker /api/version（转发 GitHub latest release）

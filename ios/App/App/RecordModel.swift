@@ -13,6 +13,14 @@ struct DecoratedRecord {
     var imagePath: String? { record["image_path"] as? String }
     var repurchase: Int { record["repurchase"] as? Int ?? 0 }
     var freshness: String { FoodFreshness.normalize(record["freshness"]) }
+    // 早期原料是纯文本，后续记录允许名称和含量对象，两种格式可能混在一起。
+    static func ingredients(from value: Any?) -> [[String: Any]] {
+        (value as? [Any] ?? []).compactMap { item -> [String: Any]? in
+            if let name = item as? String { return ["name": name] }
+            return item as? [String: Any]
+        }
+    }
+
     var prefKind: PrefKind?
     var flavorLabels: [String] = []
     var ingredientLabels: [String] = []
@@ -57,13 +65,10 @@ enum RecordDecorator {
             .sorted { $0.level > $1.level }
             .map { $0.label }
         }
-        if let ing = record["ingredients"] as? [[String: Any]] {
-            d.ingredientLabels = ing.compactMap { i -> String? in
-                guard let n = i["name"] as? String else { return nil }
-                if let a = i["amount"] as? NSNumber, a.doubleValue != 0 { return "\(n)(\(a.intValue)%)" }
-                if let a = i["amount"] as? String, !a.isEmpty, a != "0" { return "\(n)(\(a)%)" }
-                return n
-            }
+        d.ingredientLabels = DecoratedRecord.ingredients(from: record["ingredients"]).compactMap { i -> String? in
+            guard let n = i["name"] as? String else { return nil }
+            let amount = (i["amount"] as? NSNumber)?.stringValue ?? i["amount"] as? String ?? ""
+            return amount.isEmpty || amount == "0" ? n : "\(n)(\(amount)%)"
         }
         return d
     }

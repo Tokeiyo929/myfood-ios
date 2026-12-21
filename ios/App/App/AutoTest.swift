@@ -144,12 +144,17 @@ enum AutoTest {
         detail.open(recordId: 80)
         await detail.loadAll()
         check(detail.comments == ["A", "B", "C"], "详情加载评论与草稿一致")
+        check(!detail.hasUnsavedChanges, "刚加载的详情没有未保存修改")
         detail.editComment(1)
         detail.deleteComment(0)
         check(detail.editingCommentIndex == 0, "删除前一条评论后编辑索引同步")
         detail.commentInput = "B编辑"
+        check(detail.hasUnsavedChanges, "编辑中的评论触发切换提醒")
+        detail.editComment(1)
+        check(detail.commentInput == "B编辑", "切换编辑目标不能覆盖未保存评论")
         detail.saveDetail()
         try await waitUntil { !detail.saving }
+        check(!detail.hasUnsavedChanges, "保存后重置切换提醒")
         var saved = try await API.getFoodById(80)
         check(saved["comment"] as? [String] == ["B编辑", "C"], "编辑评论保存覆盖原条目")
         detail.commentInput = "追加"
@@ -255,6 +260,19 @@ enum AutoTest {
         let decorated = RecordDecorator.decorate(["flavors": [["name": "酸", "level": 40], ["name": "辣", "level": 97], ["name": "甜", "level": 50]]])
         check(decorated.flavorLabels == ["太辣", "微酸"], "味道标签按分数降序（97 太辣在 40 微酸前），50 默认不显示")
 
+        let legacy: [Any] = ["鲜奶", ["name": "糖", "amount": 0.5] as [String: Any]]
+        _ = try await API.updateFoodDetails(79, fields: ["ingredients": legacy, "categories": ["面点", "甜品"]])
+        let olderRecord = DetailViewModel()
+        olderRecord.open(recordId: 79)
+        await olderRecord.loadAll()
+        olderRecord.commentInput = "只改评论"
+        olderRecord.saveDetail()
+        try await waitUntil { !olderRecord.saving }
+        let readBack = try await API.getFoodById(79)
+        check(SyncDiff.jsonEqual(readBack["ingredients"] ?? NSNull(), legacy)
+              && readBack["categories"] as? [String] == ["面点", "甜品"], "只改评论保留旧原料和多类别")
+        let legacyCard = RecordDecorator.decorate(["ingredients": legacy])
+        check(legacyCard.ingredientLabels == ["鲜奶", "糖(0.5%)"], "混合格式原料与小数含量不丢失")
         let geometry = FoodMapViewModel()
         geometry.magnify(1.1)
         geometry.magnify(1.2)

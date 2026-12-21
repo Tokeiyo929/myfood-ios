@@ -177,6 +177,7 @@ final class HistoryViewModel {
                     return
                 }
                 AppModel.shared.foodMap.needsRefresh = true
+                search = ""
                 toast = "已保存"
                 await loadRecords(reset: true)
                 smokeAddState = "saved"
@@ -210,6 +211,7 @@ final class HistoryViewModel {
         AppModel.shared.foodMap.needsRefresh = true
         smokeAddState = "offline-saved"
         toast = "已离线保存，联网后自动同步"
+        search = ""
         reloadFromCache()
     }
 

@@ -62,6 +62,24 @@ final class DetailViewModel {
     private var voiceBase = ""
     let voice = VoiceManager()
     private var draft = CommentDraft()
+    private var savedForm: [String: Any] = [:]
+
+    // 仅在加载、保存和尝试切换时比较表单，不在每一帧或每次键入时序列化。
+    private var formValues: [String: Any] {
+        [
+            "name": name, "brand": brandName, "origin": originCountry, "manufacturer": manufacturer,
+            "price": [priceOrig, priceDisc], "worth": worthIt, "freshness": freshness,
+            "flags": nutritionFlags.sorted(), "weight": weightG, "companions": companions,
+            "category": selectedCategory, "ingredients": ingredients, "comments": comments,
+            "flavors": flavorLevels, "preference": currentPref?.value ?? "",
+        ]
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard loaded else { return false }
+        return hasCommentChanges || !ingredientSearch.isEmpty || !ingredientAmount.isEmpty
+            || !SyncDiff.recordEqual(savedForm, formValues)
+    }
 
     func open(recordId: Int) {
         guard self.recordId != recordId || !loaded else { return }
@@ -147,7 +165,7 @@ final class DetailViewModel {
         weightG = f["weight_g"] as? String ?? ""
         companions = f["companions"] as? String ?? ""
         selectedCategory = (f["categories"] as? [String])?.first ?? ""
-        ingredients = f["ingredients"] as? [[String: Any]] ?? []
+        ingredients = DecoratedRecord.ingredients(from: f["ingredients"])
         draft = CommentDraft(comments: f["comment"] as? [String] ?? [])
         commentInput = ""
         categorySearch = ""
@@ -166,6 +184,7 @@ final class DetailViewModel {
             currentPref = c.preferences.first { $0.value == prefVal }
             if currentPref == nil { toast = "偏好值无效，请重新选择" }
         }
+        savedForm = formValues
     }
 
     private func num(_ v: Any?) -> String {
@@ -269,8 +288,15 @@ final class DetailViewModel {
 
     // MARK: - 评论
 
+    private var hasCommentChanges: Bool {
+        guard let index = editingCommentIndex, comments.indices.contains(index) else { return !commentInput.isEmpty }
+        return commentInput != comments[index]
+    }
+
     func editComment(_ idx: Int) {
-        guard comments.indices.contains(idx) else { return }
+        guard comments.indices.contains(idx), editingCommentIndex != idx else { return }
+        guard !hasCommentChanges else { toast = "请先保存当前评论"; return }
+        voice.cancel()
         commentInput = comments[idx]
         draft.editingIndex = idx
     }
@@ -280,6 +306,7 @@ final class DetailViewModel {
         let deletingEdited = editingCommentIndex == idx
         draft.remove(at: idx)
         if deletingEdited {
+            voice.cancel()
             commentInput = ""
         }
     }
@@ -319,7 +346,7 @@ final class DetailViewModel {
         }
         // 营养标记按枚举声明序输出，保证快照 diff 与服务端存储顺序稳定
         let flags = NutritionFlag.allCases.map(\.rawValue).filter { nutritionFlags.contains($0) }
-        let fields: [String: Any] = [
+        var fields: [String: Any] = [
             "name": name.trimmingCharacters(in: .whitespaces),
             "brand_name": brandName.trimmingCharacters(in: .whitespaces),
             "origin_country": originCountry.trimmingCharacters(in: .whitespaces),
@@ -336,6 +363,13 @@ final class DetailViewModel {
             "companions": companions.trimmingCharacters(in: .whitespacesAndNewlines),
             "comment": newComments,
         ]
+        // 仅编辑评论等其他字段时，保留早期记录的多类别和混合原料数据。
+        if selectedCategory == savedForm["category"] as? String, f["categories"] is [String] {
+            fields["categories"] = f["categories"]
+        }
+        if let original = savedForm["ingredients"], SyncDiff.jsonEqual(original, ingredients), f["ingredients"] is [Any] {
+            fields["ingredients"] = f["ingredients"]
+        }
         let id = recordId
         voice.cancel()
         saving = true
@@ -378,6 +412,7 @@ final class DetailViewModel {
     private func applyLocalSave(_ fields: [String: Any], base f: [String: Any], newComments: [String]) {
         draft = CommentDraft(comments: newComments)
         commentInput = ""
+        savedForm = formValues
         var updated = f
         for (k, v) in fields { updated[k] = v }
         var dates = updated["modify_at"] as? [String] ?? []
@@ -399,6 +434,7 @@ final class DetailViewModel {
         let id = recordId
         let label = targetName(id: id)
         if id < 0 {
+            guard SyncEngine.creatingID != id else { toast = "正在同步新记录，完成后可删除"; return }
             guard let key = stripRecords.first(where: { $0["id"] as? Int == id })?["client_key"] as? String,
                   OfflineStore.hasPendingWrite(id: id) else { toast = "记录已同步，请刷新后再删除"; return }
             for uuid in OfflineStore.cancelPendingCreate(clientKey: key) {

@@ -7,6 +7,8 @@ struct DetailView: View {
     let recordId: Int
     @Environment(AppModel.self) private var app
     @State private var showDeleteConfirm = false
+    @State private var pendingSwitch: Int?
+    @State private var showSwitchConfirm = false
 
     var body: some View {
         @Bindable var vm = app.detail
@@ -43,8 +45,9 @@ struct DetailView: View {
         .toast($vm.toast)
         .keyboardDoneBar()
         .task(id: recordId) {
+            guard !vm.loaded else { return }
             vm.open(recordId: recordId)
-            if !vm.loaded { await vm.loadAll() }
+            await vm.loadAll()
         }
         .onDisappear { vm.voice.cancel() }
         .confirmationDialog("确定要删除这条记录吗？此操作不可恢复", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
@@ -81,7 +84,13 @@ struct DetailView: View {
                 ForEach(app.detail.stripRecords.map { DecoratedRecord(record: $0) }, id: \.id) { row in
                     let rid = row.id
                     let rec = row.record
-                    Button { app.detail.selectRecord(rid) } label: {
+                    Button {
+                        guard rid != app.detail.recordId else { return }
+                        if app.detail.hasUnsavedChanges {
+                            pendingSwitch = rid
+                            showSwitchConfirm = true
+                        } else { app.detail.selectRecord(rid) }
+                    } label: {
                         VStack(spacing: 3) {
                             RemoteImage(path: rec["image_path"] as? String)
                                 .frame(width: 96, height: 96)
@@ -105,6 +114,12 @@ struct DetailView: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+        .confirmationDialog("当前修改还没有保存", isPresented: $showSwitchConfirm, titleVisibility: .visible) {
+            Button("放弃修改并切换", role: .destructive) {
+                if let pendingSwitch { app.detail.selectRecord(pendingSwitch) }
+            }
+            Button("继续编辑", role: .cancel) {}
         }
     }
 
@@ -202,14 +217,16 @@ struct DetailView: View {
     private var commentSection: some View {
         @Bindable var vm = app.detail
         return section("评论") {
-            ForEach(vm.comments.indices, id: \.self) { idx in
+            ForEach(Array(vm.comments.enumerated()), id: \.offset) { idx, comment in
                 HStack(alignment: .top, spacing: 8) {
-                    Text("· " + vm.comments[idx])
+                    Text("· " + comment)
                         .font(.system(size: 14))
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
                         .onTapGesture { vm.editComment(idx) }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint("编辑这条评论")
                     Button("删除") { vm.deleteComment(idx) }
                         .font(.system(size: 13))
                         .foregroundStyle(.red)

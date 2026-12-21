@@ -559,6 +559,21 @@ enum CoreRegression {
         report((pushed10["comment"] as? [String]) == ["本地优先"] && OfflineStore.pendingCount() == 0,
                "用本地版本解决后改动真实推到远端")
 
+        // 无待传项时只拉一次。远端不可用时不能盲推队列里的修改。
+        TestFixture.foods = diffFoodsBackup
+        OfflineStore.wipeAll()
+        let beforeAuto = TestFixture.requests.count
+        await SyncEngine.automatic()
+        let autoReads = TestFixture.requests.dropFirst(beforeAuto).filter { $0.url?.path == "/api/foods" }
+        report(autoReads.count == 2 && OfflineStore.cachedRecords().count == 80, "无写入自动同步仅拉取一轮两页")
+        OfflineStore.enqueue(.patch(serverId: 10, fields: ["name": "保留修改"]))
+        FixtureProtocol.handler = { request in
+            if request.httpMethod == "GET" { return (503, ["error": "读取失败"]) }
+            return try TestFixture.respond(request)
+        }
+        await SyncEngine.automatic()
+        report(OfflineStore.pendingCount() == 1, "无法取得新快照时不推送未比对的修改")
+
         // 恢复 fixture 与缓存基线
         TestFixture.foods = diffFoodsBackup
         OfflineStore.wipeAll()

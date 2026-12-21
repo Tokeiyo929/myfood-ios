@@ -467,6 +467,7 @@ enum SyncEngine {
     private static var syncing: Task<Void, Error>?
     static var automaticTask: Task<Void, Never>?
     static var manualInProgress = false
+    private(set) static var creatingID: Int?
 
     // 自动和手动同步互斥。没有新鲜远端数据时，不能凭旧快照决定覆盖谁。
     static func automatic() async {
@@ -527,6 +528,8 @@ enum SyncEngine {
     private static func apply(_ m: PendingMutation) async throws {
         switch m.kind {
         case "create":
+            creatingID = m.localId
+            defer { creatingID = nil }
             var rec = m.record ?? [:]
             var imagePath = rec["image_path"] as? String ?? ""
             var meta = rec["image_metadata"] as? [String: Any] ?? [:]

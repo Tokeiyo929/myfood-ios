@@ -61,7 +61,6 @@ struct SettingsView: View {
         return parts.joined(separator: " · ")
     }
 
-    // 三态：无差异灰色禁用 / 有差异可同步 / 有冲突先解决
     @ViewBuilder
     private var syncButton: some View {
         if model.syncing {
