@@ -1,4 +1,13 @@
-# 觅食记 · MyFood iOS
+# 觅食记 · MyFood
+
+这个私有仓库同时维护 iOS 客户端和 Cloudflare Worker。两端共享提交历史，各自构建和发布。
+
+- [ios/](ios/) 存放客户端和 Xcode 工程。[tests/](tests/) 包含客户端回归、模拟器巡访和跨端接口测试。
+- [worker/](worker/README.md) 存放后端、数据库迁移及独立测试。请在该目录运行 npm 和 Wrangler。
+- [docs/](docs/) 和 [worker/docs/](worker/docs/) 分别记录两端的历史设计决策。
+- [.github/workflows/](.github/workflows/) 按路径分别执行 iOS 构建和 Worker 检查。仅修改后端不会发布新 IPA。
+
+## iOS 客户端
 
 原生 SwiftUI 应用，最低 iOS 17。支持美食记录、拍照/相册建档、详情编辑（含选填的新鲜度：日清/短保/冻转鲜/长保，四选一）、评论和语音输入、Vision OCR 划选、中国/欧洲美食地图、类别排名、后台轨迹、时令果蔬。API 地址统一在 `ios/App/App/API.swift`。
 
@@ -11,7 +20,7 @@ cd ios/App
 xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 ```
 
-推送 master 的 iOS、测试或 workflow 改动后，Actions 构建设备版和模拟器版、运行隔离回归与进程内自测、巡访 13 个页面并上传截图。全部通过才发布未签名 IPA；可用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
+推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访 13 个页面并上传截图。全部通过才发布未签名 IPA 并清理旧版。登录有仓库读取权限的 GitHub 账号后，从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
 
 ## 测试
 
