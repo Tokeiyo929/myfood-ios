@@ -13,10 +13,9 @@ final class TrackRecorder: NSObject, @preconcurrency CLLocationManagerDelegate {
     private var lastSent: (lat: Double, lng: Double, t: TimeInterval)?
     private let queue = TrackUploadQueue(persistent: true) // 待传点落盘，断网/进程退出不丢
     private var startRequested = false
-    private var pointDay = Calendar.current.startOfDay(for: Date())
     private var flushTimer: Timer?
     private(set) var isTracking = false
-    private(set) var todayPoints: [(lat: Double, lng: Double)] = []
+    private(set) var latestPoint: (lat: Double, lng: Double, ts: Double)?
     private(set) var lastError: String?
 
     override init() {
@@ -83,8 +82,6 @@ final class TrackRecorder: NSObject, @preconcurrency CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard isTracking else { return }
-        let day = Calendar.current.startOfDay(for: Date())
-        if day != pointDay { todayPoints.removeAll(); pointDay = day }
         for loc in locations {
             guard loc.horizontalAccuracy > 0, loc.horizontalAccuracy < 100 else { continue }
             let lat = loc.coordinate.latitude, lng = loc.coordinate.longitude
@@ -99,7 +96,7 @@ final class TrackRecorder: NSObject, @preconcurrency CLLocationManagerDelegate {
             }
             lastSent = (lat, lng, now)
             if Calendar.current.isDateInToday(loc.timestamp) {
-                todayPoints.append((lat, lng))
+                latestPoint = (lat, lng, now)
             }
             // 扩展三列与 CSV 源头哨兵语义对齐：CLLocation 无效值（verticalAccuracy<0 / speed<0 / course<0）不带键，
             // 缺键=未知，worker 存 NULL；altitude 0 是合法值不滤
@@ -124,7 +121,11 @@ final class TrackRecorder: NSObject, @preconcurrency CLLocationManagerDelegate {
     func allPendingPoints() -> [[String: Any]] { queue.allPendingPoints() }
 
     // 今天页地图定位用：最后已知位置
-    var lastKnownCoordinate: CLLocationCoordinate2D? { manager.location?.coordinate }
+    var lastKnownCoordinate: CLLocationCoordinate2D? {
+        guard let point = manager.location?.coordinate else { return nil }
+        let display = GCJConverter.wgs84ToGcj02(lat: point.latitude, lng: point.longitude)
+        return CLLocationCoordinate2D(latitude: display.lat, longitude: display.lng)
+    }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { lastError = error.localizedDescription }
 }

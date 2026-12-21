@@ -43,7 +43,11 @@ enum SyncDiff {
     private static let snapshotFile = "synced.json"
     private static let stashFile = "remote.json"
     private static let stashMinInterval: TimeInterval = 30
-    static var lastStashAt: Date? // 节流：设置页反复进出不重复全量拉取
+    private static var lastStashAt: Date?
+    static var needsFetch: Bool {
+        guard let lastStashAt else { return true }
+        return Date().timeIntervalSince(lastStashAt) >= stashMinInterval
+    }
 
     // 参与 diff 的记录字段；modify_at/repurchase 是服务端派生（复购计数）、id/client_key 是身份，不比较
     static let foodDiffFields = ["name", "brand_name", "price", "categories", "ingredients",
@@ -54,11 +58,11 @@ enum SyncDiff {
 
     // MARK: 静默拉取远端存暂存（git fetch）；失败静默，保持现有 diff 状态
 
-    @discardableResult
-    static func fetchAndStash(force: Bool = false) async -> [[String: Any]]? {
-        if !force, let last = lastStashAt, Date().timeIntervalSince(last) < stashMinInterval { return nil }
-        guard let config = try? await AppConfig.load() else { return nil }
-        guard let foods = try? await API.getAllFoods(limit: config.maxPageSize) else { return nil }
+    @MainActor
+    static func fetchRemote() async throws -> [[String: Any]] {
+        let config = try await AppConfig.load()
+        let foods = try await API.getAllFoods(limit: config.maxPageSize)
+        try Task.checkCancellation()
         initializeSnapshotIfMissing(foods: foods)
         stashRemote(foods: foods)
         lastStashAt = Date()
@@ -119,6 +123,12 @@ enum SyncDiff {
             guard let v = r[k] else { continue }
             out[k] = k == "image_path" ? normalizeImage(v) : v
         }
+        if let price = out["price"] as? [Any] {
+            out["price"] = price.map { part -> Any in
+                if let s = part as? String, let n = Double(s), n.isFinite { return n }
+                return part
+            }
+        }
         // worth_it 对齐服务端存法（worker worthItValue）：Bool/NSNull/缺失 → "yes"/"no"/""，否则快照与远端表单永不等
         if let b = out["worth_it"] as? Bool {
             out["worth_it"] = b ? "yes" : "no"
@@ -160,7 +170,7 @@ enum SyncDiff {
     static func localDirtyFoodIds() -> Set<Int> {
         var dirty: Set<Int> = []
         var byKey: [String: Int] = [:]
-        for r in OfflineStore.cachedRecords() {
+        for r in OfflineStore.cachedRecords(sorted: false) {
             if let k = r["client_key"] as? String, !k.isEmpty { byKey[k] = r["id"] as? Int ?? 0 }
         }
         for m in OfflineStore.pendingMutations() {
@@ -194,7 +204,7 @@ enum SyncDiff {
         let baseFoods = snapshotFoods()
         let remoteFoodsById = Dictionary(stashFoods.compactMap { r in (r["id"] as? Int).map { ($0, r) } },
                                          uniquingKeysWith: { _, n in n })
-        let recordsById = Dictionary(OfflineStore.cachedRecords().compactMap { r in (r["id"] as? Int).map { ($0, r) } },
+        let recordsById = Dictionary(OfflineStore.cachedRecords(sorted: false).compactMap { r in (r["id"] as? Int).map { ($0, r) } },
                                      uniquingKeysWith: { _, n in n })
         let dirty = localDirtyFoodIds()
         let localDeletes = localDeleteFoodIds()
@@ -339,11 +349,7 @@ enum SyncDiff {
     // MARK: push 成功后的快照增量更新（防止自己推的内容被误报为"远端更新"）
 
     static func snapshotUpsertFood(_ rec: [String: Any]) {
-        guard let id = rec["id"] as? Int else { return }
-        let raw = snapshotRaw()
-        var foods = raw["foods"] as? [String: Any] ?? [:]
-        foods[String(id)] = normalizeFood(rec)
-        saveSnapshot(foods: foods)
+        snapshotUpsertFoods([rec])
     }
 
     // 批量版：compute() 自愈循环专用——一次全量读改写。逐条调用时每条都是
@@ -363,7 +369,8 @@ enum SyncDiff {
         let raw = snapshotRaw()
         var foods = raw["foods"] as? [String: Any] ?? [:]
         var existing = foods[String(id)] as? [String: Any] ?? [:]
-        for (k, v) in normalizeFood(fields) { existing[k] = v }
+        // PATCH 只覆盖实际提交的字段，不能把其它字段重置成缺省值。
+        for (k, v) in normalizeFood(fields) where fields[k] != nil { existing[k] = v }
         foods[String(id)] = existing
         saveSnapshot(foods: foods)
     }

@@ -96,7 +96,7 @@ enum AutoTest {
         Task { await app.history.loadRecords(reset: true) }
         try await waitUntil { oldRequestStarted }
         mark("慢请求已开始")
-        app.history.onSearchChange("测试记录 80")
+        app.history.search = "测试记录 80"
         var lastState = ""
         try await waitUntil {
             let state = "loaded=\(app.history.loaded) count=\(app.history.recordIDs.count) loading=\(app.history.loading) search=\(app.history.search)"
@@ -104,6 +104,19 @@ enum AutoTest {
             return app.history.loaded && app.history.recordIDs == [80]
         }
         check(app.history.recordIDs == [80] && !app.history.loading, "慢旧搜索不阻挡、不覆盖最新搜索")
+        let submitted = HistoryViewModel()
+        let start = TestFixture.requests.count
+        submitted.search = "测试记录 79"
+        submitted.submitSearch()
+        try await waitUntil { submitted.loaded && !submitted.loading }
+        try await Task.sleep(for: .milliseconds(550))
+        let searches = TestFixture.requests.dropFirst(start).filter { $0.url?.path == "/api/foods" }
+        check(searches.count == 1 && submitted.recordIDs == [79], "回车取消待执行的搜索，只发一次请求")
+        submitted.search = ""
+        try await waitUntil { !submitted.loading }
+        check(submitted.recordIDs.count == 10 && submitted.page == 1, "清空搜索恢复第一页")
+        await submitted.loadRecords(reset: false)
+        check(Set(submitted.recordIDs).count == 20 && submitted.page == 2, "下一页追加且身份唯一")
         mark("搜索断言后")
         // 图片加载：无图路径返回 nil
         let img = await RemoteImageModel.shared.load(nil)
@@ -178,6 +191,17 @@ enum AutoTest {
         check((saved["nutrition_flags"] as? [Any])?.isEmpty == true && saved["weight_g"] as? String == ""
               && saved["companions"] as? String == "", "再次保存可清空非必填新字段")
 
+        detail.weightG = "NaN"
+        detail.saveDetail()
+        check(detail.toast == "克重无效" && !detail.saving, "拒绝非有限克重")
+        detail.weightG = ""
+        detail.ingredientSearch = "盐"
+        detail.ingredientAmount = "101"
+        let ingredientCount = detail.ingredients.count
+        detail.confirmIngredient()
+        check(detail.ingredients.count == ingredientCount, "拒绝超出百分比的原料含量")
+        detail.ingredientSearch = ""
+        detail.ingredientAmount = ""
         let image = await RemoteImageModel.shared.load(API.imageUrl("myfood/regression.png"))
         check(image != nil, "图片通过 fixture 会话加载和解码")
         let ocr = OCRViewModel(image: UIImage())
@@ -218,7 +242,9 @@ enum AutoTest {
         ocr.applySelection("  某某牌  ")
         check(appliedBrand == "某某牌", "选区填入品牌（去空白）")
         ocr.target = 2
-        ocr.applySelection("奶油")
+        ocr.selectionText = "奶油"
+        ocr.applySelection(ocr.selectionText)
+        check(ocr.selectionText.isEmpty, "OCR 填入后消费选区，不重复追加")
         check(appliedIngredient == "奶油", "选区填入原料")
         ocr.applySelection("   ")
         check(appliedIngredient == "奶油", "空选区不触发回调")
@@ -235,6 +261,24 @@ enum AutoTest {
         geometry.endMagnify()
         geometry.magnify(2)
         check(abs(geometry.zoom - 2.4) < 0.001, "下次捏合沿用上次结束倍率")
+        geometry.pan(CGSize(width: 10000, height: 10000), size: CGSize(width: 300, height: 500))
+        check(geometry.panOffset.width < 300 && geometry.panOffset.height < 500, "拖动地图不能完全拖离可见区域")
+        geometry.resetViewport()
+        check(geometry.zoom == 1 && geometry.panOffset == .zero && geometry.panBase == .zero, "地图复位清空手势基准")
+        let merged = TrackViewModel.merge([["ts": "2"]], pending: [["ts": 2.0], ["ts": 1.0]])
+        check(merged.count == 2 && merged.first?["ts"] as? Double == 1, "待传轨迹与远端按时间去重排序")
+        let tracks = TrackViewModel()
+        await tracks.load(day: "2026-11-01")
+        FixtureProtocol.handler = { _ in (400, ["error": "日期不可用"]) }
+        await tracks.load(day: "2026-11-02")
+        check(tracks.coords.isEmpty && tracks.statusText == "日期不可用", "跨日请求失败不残留上次轨迹")
+        let unavailable = DetailViewModel()
+        unavailable.open(recordId: 80)
+        await unavailable.loadAll()
+        check(!unavailable.loaded && unavailable.loadError == "日期不可用", "详情错误提供重试状态")
+        FixtureProtocol.handler = TestFixture.respond
+        await unavailable.loadAll()
+        check(unavailable.loaded && unavailable.loadError == nil, "详情重试可以恢复")
         var local = saved
         local["id"] = -1
         local["client_key"] = "local-detail"
@@ -244,6 +288,11 @@ enum AutoTest {
         let before = TestFixture.requests.count
         await detail.loadAll()
         check(detail.loaded && detail.recordId == -1 && TestFixture.requests.count == before, "本地新档不请求负数服务端 ID")
+        let localMap = FoodMapViewModel()
+        localMap.allFoods = [local]
+        try await localMap.applyRankOrder(list: [local], cat: "本地测试")
+        check(TestFixture.requests.count == before && OfflineStore.pendingMutations().last?.clientKey == "local-detail",
+              "离线新档调整排名绑定创建键，不发负数 ID")
         detail.deleteCurrent()
         check(OfflineStore.record(id: -1) == nil && OfflineStore.pendingCount() == 0, "本地新档直接撤销创建并删除")
 

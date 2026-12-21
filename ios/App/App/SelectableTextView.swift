@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 struct SelectableTextView: UIViewRepresentable {
     let text: String
+    let selection: String
     var onSelectionChange: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -27,6 +28,9 @@ struct SelectableTextView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         if view.text != text { view.text = text }
+        if selection.isEmpty && view.selectedRange.length > 0 {
+            view.selectedRange = NSRange(location: 0, length: 0)
+        }
     }
 
     @MainActor
@@ -40,7 +44,7 @@ struct SelectableTextView: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             let range = textView.selectedRange
             guard range.length > 0, let full = textView.text else {
-                parent.onSelectionChange("")
+                if !parent.selection.isEmpty { parent.onSelectionChange("") }
                 return
             }
             parent.onSelectionChange((full as NSString).substring(with: range))

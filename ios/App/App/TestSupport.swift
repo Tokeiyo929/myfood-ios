@@ -314,6 +314,7 @@ enum CoreRegression {
 
         // —— 离线能力 ——
         OfflineStore.wipeAll()
+        report(!isNetworkError(URLError(.cancelled)), "取消请求不触发离线回退")
         report(isNetworkError(URLError(.notConnectedToInternet)), "断网错误归类为可离线")
         report(!isNetworkError(APIError(message: "服务器配置无效")), "业务错误不视为可离线")
         // 轨迹纠偏：eviltransform 已知向量（上海）+ 境外直通
@@ -347,6 +348,28 @@ enum CoreRegression {
         // 队列里仅剩此前已改写为服务端 id 的 patch@42；k3 的 create 与 patch 均被连带撤销
         report(OfflineStore.pendingMutations().count == 1 && OfflineStore.pendingMutations()[0].serverId == 42, "本地记录离线删除连带撤销其 patch")
 
+        OfflineStore.wipeAll()
+        let base: [String: Any] = ["id": 7, "name": "原名", "freshness": "日清", "worth_it": "yes", "weight_g": "200"]
+        SyncDiff.rebuildSnapshot(foods: [base])
+        SyncDiff.snapshotPatchFood(id: 7, fields: ["name": "新名"])
+        var renamed = base
+        renamed["name"] = "新名"
+        SyncDiff.stashRemote(foods: [renamed])
+        report(!SyncDiff.compute().hasDiff, "局部更新保留其它字段的快照基线")
+        OfflineStore.upsertRecord(renamed)
+        OfflineStore.enqueue(.patch(serverId: 7, fields: ["name": "新名"]))
+        OfflineStore.enqueue(.delete(serverId: 9))
+        let page = OfflineStore.mergeRecords([base, newer])
+        report(page.count == 1 && page.first?["name"] as? String == "新名", "远端分页不覆盖待传修改或复活删除")
+        OfflineStore.rebuildRecords([base, newer])
+        report(OfflineStore.record(id: 7)?["name"] as? String == "新名" && OfflineStore.record(id: 9) == nil,
+               "同步重建保留本地写入")
+        let pathToCancel = OfflineStore.saveLocalImage(Data([7]))
+        OfflineStore.enqueue(.create(record: [:], clientKey: "cancel", localId: -3, localImage: pathToCancel))
+        OfflineStore.cancelPendingCreate(clientKey: "cancel")
+        report(OfflineStore.localImageData(pathToCancel) == nil, "撤销建档清理待传原图")
+        report(OfflineStore.matches(["ingredients": ["牛奶", ["name": "可可"]]], query: "牛奶"), "缓存兼容旧原料格式")
+        OfflineStore.wipeAll()
         // AppConfig 断网兜底：先联网一次落盘缓存，再断网应命中缓存；无缓存必须失败
         AppConfig.shared = nil
         _ = try await AppConfig.load()

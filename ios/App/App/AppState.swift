@@ -2,7 +2,7 @@ import Foundation
 
 final class AppConfig {
     static var shared: AppConfig?
-    private static var loading: Task<(raw: [String: Any], config: AppConfig), Error>?
+    private static var loading: Task<AppConfig, Error>?
     let flavorScale: [String: Int]
     let flavors: [String]
     let preferences: [(value: String, label: String, face: String, level: Int)]
@@ -54,26 +54,24 @@ final class AppConfig {
     @MainActor
     static func load() async throws -> AppConfig {
         if let config = shared { return config }
-        if let loading { return try await loading.value.config }
-        let task = Task { () -> (raw: [String: Any], config: AppConfig) in
-            let raw = try await API.getConfig()
-            return (raw, try AppConfig(raw: raw))
+        if let loading { return try await loading.value }
+        let task = Task { @MainActor in
+            do {
+                let raw = try await API.getConfig()
+                let config = try AppConfig(raw: raw)
+                OfflineStore.saveConfig(raw)
+                shared = config
+                return config
+            } catch {
+                guard isNetworkError(error), let raw = OfflineStore.cachedConfig(),
+                      let config = try? AppConfig(raw: raw) else { throw error }
+                shared = config
+                return config
+            }
         }
         loading = task
         defer { loading = nil }
-        do {
-            let (raw, config) = try await task.value
-            shared = config
-            OfflineStore.saveConfig(raw)
-            return config
-        } catch {
-            // 网络不可达 → 读磁盘缓存兜底；服务端响应无效（APIError）不得被旧缓存掩盖
-            guard isNetworkError(error),
-                  let raw = OfflineStore.cachedConfig(),
-                  let config = try? AppConfig(raw: raw) else { throw error }
-            shared = config
-            return config
-        }
+        return try await task.value
     }
 
     func flavorLabel(_ name: String, level: Int) -> String {
@@ -196,9 +194,12 @@ final class TrackUploadQueue {
 
 enum RankOrder {
     static func changes(_ list: [[String: Any]], current: [[String: Any]], category: String) -> [(id: Int, rank: [String: Any])] {
-        list.enumerated().compactMap { index, food in
-            guard let id = food["id"] as? Int,
-                  let saved = current.first(where: { ($0["id"] as? Int) == id }) else { return nil }
+        var byID: [Int: [String: Any]] = [:]
+        for food in current {
+            if let id = food["id"] as? Int { byID[id] = food }
+        }
+        return list.enumerated().compactMap { index, food in
+            guard let id = food["id"] as? Int, let saved = byID[id] else { return nil }
             var ranks = saved["category_rank"] as? [String: Any] ?? [:]
             guard ranks[category] as? Int != index + 1 else { return nil }
             ranks[category] = index + 1

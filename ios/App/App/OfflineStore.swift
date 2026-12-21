@@ -173,25 +173,37 @@ enum OfflineStore {
         saveJSONUnlocked(raw, name: "records.json")
     }
 
-    static func mergeRecords(_ items: [[String: Any]]) {
+    // 远端读取永远不能撤销正在等待同步的编辑或删除。分页只返回这一页的可见记录。
+    @discardableResult
+    static func mergeRecords(_ items: [[String: Any]], replacingAll: Bool = false) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
-        var recs = records()
+        let pending = pendingList()
+        let deleted = Set(pending.filter { $0.kind == "delete" }.compactMap(\.serverId))
+        let edited = Set(pending.compactMap { $0.serverId ?? $0.localId })
+        let local = records()
+        var merged = replacingAll ? local.filter { $0.key < 0 || edited.contains($0.key) } : local
+        for id in deleted { merged.removeValue(forKey: id) }
+        var visible: [[String: Any]] = []
         for item in items {
-            guard let id = item["id"] as? Int else { continue }
-            recs[id] = item
+            guard let id = item["id"] as? Int, !deleted.contains(id) else { continue }
+            let value = edited.contains(id) ? local[id] ?? item : item
+            merged[id] = value
+            visible.append(value)
         }
-        persistRecords(recs)
+        if replacingAll || !items.isEmpty { persistRecords(merged) }
+        return visible
     }
 
-    static func upsertRecord(_ record: [String: Any]) { mergeRecords([record]) }
-
-    // 整表重建（手动同步拉取）：保留本地未同步（负数 id）记录
-    static func rebuildRecords(_ items: [[String: Any]]) {
+    static func upsertRecord(_ record: [String: Any]) {
+        guard let id = record["id"] as? Int else { return }
         lock.lock(); defer { lock.unlock() }
-        let locals = records().values.filter { ($0["id"] as? Int ?? 0) < 0 }
-        var byId: [Int: [String: Any]] = [:]
-        (locals + items).forEach { r in if let id = r["id"] as? Int { byId[id] = r } }
-        persistRecords(byId)
+        var local = records()
+        local[id] = record
+        persistRecords(local)
+    }
+
+    static func rebuildRecords(_ items: [[String: Any]]) {
+        mergeRecords(items, replacingAll: true)
     }
 
     static func record(id: Int) -> [String: Any]? {
@@ -228,37 +240,34 @@ enum OfflineStore {
         return ia > ib
     }
 
-    static func cachedRecords() -> [[String: Any]] {
-        lock.lock(); defer { lock.unlock() }
-        return Array(records().values).sorted(by: sortRecords)
+    static func cachedRecords(sorted: Bool = true) -> [[String: Any]] {
+        lock.lock()
+        let snapshot = records()
+        lock.unlock()
+        let values = Array(snapshot.values)
+        return sorted ? values.sorted(by: sortRecords) : values
     }
 
     // 本地搜索镜像服务端 ILIKE 字段：名称 / 品牌 / 原产地 / 制造商 / 同伴 / 原料名
     static func searchRecords(_ query: String) -> [[String: Any]] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let all = cachedRecords()
-        guard !q.isEmpty else { return all }
-        return all.filter { r in
-            if ((r["name"] as? String) ?? "").lowercased().contains(q) { return true }
-            if ((r["brand_name"] as? String) ?? "").lowercased().contains(q) { return true }
-            if ((r["origin_country"] as? String) ?? "").lowercased().contains(q) { return true }
-            if ((r["manufacturer"] as? String) ?? "").lowercased().contains(q) { return true }
-            if ((r["companions"] as? String) ?? "").lowercased().contains(q) { return true }
-            if let ings = r["ingredients"] as? [[String: Any]],
-               ings.contains(where: { (($0["name"] as? String) ?? "").lowercased().contains(q) }) { return true }
-            return false
+        return cachedRecords(sorted: false).filter { matches($0, query: q) }.sorted(by: sortRecords)
+    }
+
+    static func matches(_ r: [String: Any], query q: String) -> Bool {
+        if q.isEmpty { return true }
+        for key in ["name", "brand_name", "origin_country", "manufacturer", "companions"] {
+            if (r[key] as? String)?.lowercased().contains(q) == true { return true }
+        }
+        return (r["ingredients"] as? [Any] ?? []).contains { item in
+            let name = item as? String ?? (item as? [String: Any])?["name"] as? String
+            return name?.lowercased().contains(q) == true
         }
     }
 
     static func todayString() -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date())
-    }
-
-    static func nowString() -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm"
         return f.string(from: Date())
     }
 
@@ -324,14 +333,6 @@ enum OfflineStore {
         return try? Data(contentsOf: imagesDir().appendingPathComponent("c-" + sha256Hex(url.path)))
     }
 
-    // 清空远端图片磁盘缓存（手动同步后调用重拉新图；"offline:" 待传原图不动）
-    static func clearImageCache() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: imagesDir(), includingPropertiesForKeys: nil)) ?? []
-        for f in files where f.lastPathComponent.hasPrefix("c-") {
-            try? FileManager.default.removeItem(at: f)
-        }
-    }
-
     // MARK: 待同步队列
 
     private static func pendingList() -> [PendingMutation] {
@@ -345,6 +346,18 @@ enum OfflineStore {
         guard JSONSerialization.isValidJSONObject(raw),
               let data = try? JSONSerialization.data(withJSONObject: raw) else { return }
         try? data.write(to: dirUnlocked().appendingPathComponent("pending.json"), options: .atomic)
+    }
+
+    static func hasPendingWrite(id: Int) -> Bool {
+        pendingMutations().contains { $0.serverId == id || $0.localId == id }
+    }
+
+    static func pendingPatch(for record: [String: Any], fields: [String: Any]) -> PendingMutation? {
+        guard let id = record["id"] as? Int else { return nil }
+        if id > 0 { return .patch(serverId: id, fields: fields) }
+        guard let key = record["client_key"] as? String,
+              pendingMutations().contains(where: { $0.kind == "create" && $0.clientKey == key }) else { return nil }
+        return .patchLocal(clientKey: key, fields: fields)
     }
 
     static func pendingMutations() -> [PendingMutation] {
@@ -385,16 +398,16 @@ enum OfflineStore {
     // 返回被撤销项的 uuid，调用方据此把 SyncLog 对应条目标记为已撤销
     @discardableResult
     static func cancelPendingCreate(clientKey: String) -> [String] {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         var list = pendingList()
-        let removed = list.filter {
-            ($0.kind == "create" && $0.clientKey == clientKey) || ($0.kind == "patch" && $0.clientKey == clientKey)
-        }.map { $0.uuid }
-        list.removeAll {
-            ($0.kind == "create" && $0.clientKey == clientKey) || ($0.kind == "patch" && $0.clientKey == clientKey)
-        }
+        let removed = list.filter { $0.clientKey == clientKey && ["create", "patch"].contains($0.kind) }
+        let ids = Set(removed.map(\.uuid))
+        list.removeAll { ids.contains($0.uuid) }
         savePendingUnlocked(list)
-        return removed
+        lock.unlock()
+        let retained = Set(list.compactMap(\.localImage))
+        for path in Set(removed.compactMap(\.localImage)).subtracting(retained) { removeLocalImage(path) }
+        return removed.map(\.uuid)
     }
 
     static func pendingCount() -> Int {
@@ -416,9 +429,8 @@ enum OfflineStore {
 // 网络不可达（可离线兜底/入队）还是业务错误（不该被缓存/队列掩盖）
 func isNetworkError(_ error: Error) -> Bool {
     if let api = error as? APIError, let code = api.statusCode, code >= 500 { return true } // 服务端故障可重试，入队离线补传
-    if error is URLError { return true } // 网络层错误一律可兜底（含系统取消/挂断的后台上传）
     let ns = error as NSError
-    return ns.domain == NSURLErrorDomain
+    return ns.domain == NSURLErrorDomain && ns.code != NSURLErrorCancelled
 }
 
 // ============ 联网状态监听 ============
@@ -449,12 +461,48 @@ final class NetworkMonitor {
 @MainActor
 enum SyncEngine {
     private static var syncing: Task<Void, Error>?
+    static var automaticTask: Task<Void, Never>?
+    static var manualInProgress = false
+
+    // 自动和手动同步互斥。没有新鲜远端数据时，不能凭旧快照决定覆盖谁。
+    static func automatic() async {
+        guard !manualInProgress, automaticTask == nil else { return }
+        let task = Task { @MainActor in
+            guard let foods = try? await SyncDiff.fetchRemote() else { return }
+            let diff = SyncDiff.compute()
+            let count = diff.pendingCount
+            if count > 0 {
+                try? await drain(conflictIds: diff.conflictIds)
+            }
+            let pushed = OfflineStore.pendingCount() < count
+            var latest = foods
+            if pushed {
+                guard let fresh = try? await SyncDiff.fetchRemote() else {
+                    NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
+                    return
+                }
+                latest = fresh
+            }
+            OfflineStore.rebuildRecords(latest)
+            SyncDiff.rebuildSnapshot(foods: latest)
+            if OfflineStore.pendingCount() == 0 { SyncDiff.clearStash() }
+            if pushed || diff.remoteChangeCount > 0 {
+                NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
+            }
+        }
+        automaticTask = task
+        defer { automaticTask = nil }
+        await task.value
+    }
 
     // 重放离线队列；conflictIds 中记录对应的队列项跳过（留在队列，等冲突解决后由手动同步推送）
     static func drain(conflictIds: Set<Int> = []) async throws {
         if let syncing { return try await syncing.value }
         let task = Task {
-            while let first = OfflineStore.pendingMutations().first(where: { !$0.isConflicted(conflictIds) }) {
+            // 新增写入留给下一轮，避免在未经三方比对时把新操作一并推送。
+            let batch = OfflineStore.pendingMutations().filter { !$0.isConflicted(conflictIds) }.map(\.uuid)
+            for uuid in batch {
+                guard let first = OfflineStore.pendingMutations().first(where: { $0.uuid == uuid }) else { continue }
                 // 失败保留队列和原图，手动同步显示错误；下次重试仍用同一幂等键。
                 do {
                     try await apply(first)
@@ -494,8 +542,15 @@ enum SyncEngine {
             if let localId = m.localId {
                 var updated = rec
                 updated["id"] = sid
+                let local = OfflineStore.record(id: localId)
                 OfflineStore.removeRecord(id: localId)
-                OfflineStore.upsertRecord(updated)
+                var visible = local ?? updated
+                visible["id"] = sid
+                if visible["image_path"] as? String == m.localImage {
+                    visible["image_path"] = imagePath
+                    visible["image_metadata"] = meta
+                }
+                OfflineStore.upsertRecord(visible)
                 OfflineStore.resolvePending(clientKey: m.clientKey ?? "", serverId: sid)
                 SyncDiff.snapshotUpsertFood(updated) // 已推内容并入快照，避免自己推的更新被误报为远端变化
             }
@@ -515,7 +570,8 @@ enum SyncEngine {
             guard let id = m.serverId else { throw APIError(message: "离线队列目标缺失") }
             _ = try await API.updateFoodDetails(id, fields: fields)
             if var rec = OfflineStore.record(id: id) {
-                for (k, v) in fields where k != "image_path" || !(v as? String ?? "").hasPrefix("offline:") {
+                let newer = OfflineStore.pendingMutations().filter { $0.serverId == id && $0.uuid != m.uuid }
+                for (k, v) in fields where !newer.contains(where: { $0.fields?[k] != nil }) {
                     rec[k] = v
                 }
                 OfflineStore.upsertRecord(rec)
@@ -524,7 +580,8 @@ enum SyncEngine {
             if let localPath = m.localImage { OfflineStore.removeLocalImage(localPath) }
         case "delete":
             guard let id = m.serverId else { throw APIError(message: "离线队列目标缺失") }
-            _ = try await API.deleteFood(id)
+            do { _ = try await API.deleteFood(id) }
+            catch let error as APIError where error.statusCode == 404 { /* 远端已删除 */ }
             OfflineStore.removeRecord(id: id)
             SyncDiff.snapshotRemoveFood(id: id)
         case "ingredient":

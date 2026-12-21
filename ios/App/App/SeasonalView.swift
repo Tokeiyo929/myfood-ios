@@ -10,22 +10,22 @@ struct SeasonalData: Codable {
     let updated: String
     let groups: [Group]
 
-    static func load() -> SeasonalData? {
+    static let bundled: SeasonalData? = {
         guard let url = Bundle.main.url(forResource: "seasonal-crops", withExtension: "json"),
               let raw = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(SeasonalData.self, from: raw)
-    }
+    }()
 }
 
 struct SeasonalView: View {
-    private let data = SeasonalData.load()
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var month = Calendar.current.component(.month, from: Date())
     private let monthNames = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"]
 
     var body: some View {
         VStack(spacing: 0) {
             monthBar
-            if let data {
+            if let data = SeasonalData.bundled {
                 List {
                     ForEach(data.groups, id: \.category) { group in
                         Section("\(group.category)（\(group.items.count)）") {
@@ -53,17 +53,17 @@ struct SeasonalView: View {
     // 月份胶囊固定两行（6 列）：12 个月全可见，默认当前月实心主色，
     // 避免横滑条初始定位不到选中项（截图验收发现的瑕疵）
     private var monthBar: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 4 : 6), spacing: 8) {
             ForEach(1...12, id: \.self) { m in
                 let selected = m == month
                 Button {
                     month = m
                 } label: {
-                    Text("\(monthNames[m - 1])月")
-                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    Text("\(m)月")
+                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                        .lineLimit(1).minimumScaleFactor(0.7)
                         .foregroundStyle(selected ? Color.white : Theme.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(selected ? Theme.primary : Theme.primary.opacity(0.1), in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -80,7 +80,7 @@ struct SeasonalView: View {
         let inSeason = crop.months.contains(month)
         return HStack {
             Text(crop.name)
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(inSeason ? Color(UIColor.label) : Color.secondary)
             Spacer()
             if inSeason {

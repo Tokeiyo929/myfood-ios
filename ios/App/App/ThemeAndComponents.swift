@@ -7,7 +7,7 @@ enum Theme {
     static let excellent = Color(red: 0x2c/255.0, green: 0x9e/255.0, blue: 0x5f/255.0)
     static let bad = Color(red: 0xc0/255.0, green: 0x50/255.0, blue: 0x4d/255.0)
     static let border = Color(red: 0xe0/255.0, green: 0xe0/255.0, blue: 0xe0/255.0)
-    static let listBackground = Color(red: 0.96, green: 0.96, blue: 0.97)
+    static let listBackground = Color(.systemGroupedBackground)
 }
 
 // 拍摄时间元数据（EXIF 风格，对齐小程序）
@@ -74,10 +74,19 @@ final class LocationOnce: NSObject, @preconcurrency CLLocationManagerDelegate {
 final class RemoteImageModel {
     static let shared = RemoteImageModel()
     private let cache = NSCache<NSURL, UIImage>()
+    private var loading: [URL: Task<UIImage?, Never>] = [:]
 
     func load(_ url: URL?) async -> UIImage? {
         guard let url else { return nil }
         if let img = cache.object(forKey: url as NSURL) { return img }
+        if let task = loading[url] { return await task.value }
+        let task = Task { await readImage(url) }
+        loading[url] = task
+        defer { loading[url] = nil }
+        return await task.value
+    }
+
+    private func readImage(_ url: URL) async -> UIImage? {
         let diskImage = await Task.detached(priority: .utility) {
             if url.isFileURL { return UIImage(contentsOfFile: url.path)?.preparingForDisplay() }
             return OfflineStore.cachedImageData(for: url).flatMap(Self.decoded)
@@ -102,13 +111,6 @@ final class RemoteImageModel {
         }
     }
 
-    // 手动同步后清缓存：内存 + 磁盘 + URLSession 响应缓存，下次加载走网络取新图
-    func clearCache() {
-        cache.removeAllObjects()
-        OfflineStore.clearImageCache()
-        URLCache.shared.removeAllCachedResponses()
-    }
-
     nonisolated private static func decoded(_ data: Data) -> UIImage? {
         guard let image = UIImage(data: data) else { return nil }
         return image.preparingForDisplay() ?? image
@@ -122,7 +124,7 @@ struct RemoteImage: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(Color(white: 0.93))
+            Rectangle().fill(Color(.secondarySystemBackground))
             if let img = current {
                 Image(uiImage: img).resizable().scaledToFill()
             } else {
@@ -131,19 +133,15 @@ struct RemoteImage: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
-        .task(id: "\(path ?? "")#\(reloadEpoch)") {
+        .task(id: path) {
             current = nil
             let image = await RemoteImageModel.shared.load(API.imageUrl(path))
             guard !Task.isCancelled else { return }
             current = image
         }
-        .onReceive(NotificationCenter.default.publisher(for: .myfoodDataSynced)) { _ in
-            reloadEpoch += 1 // 同步清了图缓，epoch 变化让 task 重跑取新图
-        }
     }
 
     @State private var current: UIImage?
-    @State private var reloadEpoch = 0
 }
 
 extension Notification.Name {
@@ -164,8 +162,10 @@ struct ToastModifier: ViewModifier {
                     .frame(minWidth: 120, minHeight: 36)
                     .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
                     .padding(.bottom, 80)
-                    .task {
+                    .allowsHitTesting(false)
+                    .task(id: message) {
                         try? await Task.sleep(for: .seconds(1.5))
+                        guard !Task.isCancelled, self.message == message else { return }
                         self.message = nil
                     }
             }
@@ -277,7 +277,7 @@ struct RecordCardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2).fill(record.prefColor ?? Theme.border).frame(width: 4)
         }

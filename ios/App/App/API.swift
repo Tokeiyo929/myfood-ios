@@ -94,10 +94,14 @@ enum API {
     }
     static func getAllFoods(limit: Int, today: Bool = false) async throws -> [[String: Any]] {
         var foods: [[String: Any]] = []
+        var seen = Set<Int>()
         var page = 1
         while true {
             let result = try await getFoods(page: page, limit: limit, today: today)
             let items = result["items"] as! [[String: Any]]
+            guard items.allSatisfy({ seen.insert($0["id"] as! Int).inserted }) else {
+                throw APIError(message: "分页期间记录发生变化，请刷新")
+            }
             foods += items
             if foods.count >= result["total"] as! Int { return foods }
             guard !items.isEmpty else { throw APIError(message: "记录分页不完整，请重试") }
@@ -131,6 +135,4 @@ enum API {
         guard let days = r["days"] as? [[String: Any]] else { throw APIError(message: "轨迹日期格式无效") }
         return days
     }
-
-    // MARK: - 摘抄 API 已随功能下线；worker 端点与数据留底，客户端不再调用
 }

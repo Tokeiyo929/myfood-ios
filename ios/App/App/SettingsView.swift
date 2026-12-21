@@ -1,143 +1,5 @@
 import SwiftUI
 
-// 设置 tab（原 UIKit SettingsViewController 移植）：手动同步/修改记录/版本
-@MainActor
-@Observable
-final class SettingsViewModel {
-    var syncing = false
-    var syncStatus = "检查本地与远端的差异…"
-    // git 式差异状态：↑本地待推送 / ↓远端更新 / ⚠冲突；无差异时同步按钮置灰
-    var diff = SyncDiffState()
-    var showResolver = false
-    // 构建号 = CI run 号（CI 注入 CFBundleVersion）；远端号来自 worker /api/version（转发 GitHub latest release）
-    let currentBuild: Int
-    var remoteBuild: Int?
-    var versionStatus = "检查中…"
-
-    init() {
-        let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        currentBuild = Int(raw) ?? 0
-    }
-
-    var pendingCount: Int { OfflineStore.pendingCount() }
-
-    // 最近修改及其到远端的状态（SyncLog）
-    var logEntries: [SyncLogEntry] = []
-    func refreshLog() { logEntries = SyncLog.entries(limit: 10) }
-
-    // 静默检查远端（git fetch：只存暂存不应用，失败静默保持现状），进入设置页时触发
-    func refreshDiff() async {
-        guard !syncing else { return }
-        await SyncDiff.fetchAndStash()
-        recompute()
-    }
-
-    func recompute() {
-        diff = SyncDiff.compute()
-        guard !syncing else { return }
-        if !diff.conflicts.isEmpty {
-            syncStatus = "有 \(diff.conflicts.count) 条记录两边都有修改，需要解决冲突"
-        } else if diff.hasDiff {
-            syncStatus = "本地与远端存在差异"
-        } else {
-            syncStatus = "本地与远端一致，无需同步"
-        }
-    }
-
-    // 手动同步（git pull --rebase && git push）：先拉取远端合并非冲突变化，再排空离线队列推送；
-    // 有冲突则停下来等用户逐条解决，完成后以服务端真值重建快照并广播各页刷新
-    func runManualSync() async {
-        guard !syncing else { return }
-        syncing = true
-        defer { syncing = false }
-        do {
-            syncStatus = "正在拉取远端数据…"
-            let config = try await AppConfig.load()
-            let foods = try await API.getAllFoods(limit: config.maxPageSize)
-            SyncDiff.initializeSnapshotIfMissing(foods: foods)
-            SyncDiff.stashRemote(foods: foods)
-            SyncDiff.lastStashAt = Date()
-            let applied = SyncDiff.applyRemoteChanges()
-            recompute()
-            if !diff.conflicts.isEmpty {
-                syncStatus = "有 \(diff.conflicts.count) 条记录两边都有修改，需要解决冲突"
-                showResolver = true
-                return
-            }
-            syncStatus = applied > 0 ? "已合并远端 \(applied) 条变化，正在上传本地修改…" : "正在上传本地修改…"
-            try await pushAndFinalize()
-        } catch {
-            syncStatus = "同步失败：\(error.localizedDescription)"
-        }
-    }
-
-    // 冲突全部解决后续跑：推送 + 最终拉取
-    func afterResolved() async {
-        guard !syncing, diff.conflicts.isEmpty else { return }
-        syncing = true
-        defer { syncing = false }
-        do {
-            syncStatus = "正在上传本地修改…"
-            try await pushAndFinalize()
-        } catch {
-            syncStatus = "同步失败：\(error.localizedDescription)"
-        }
-    }
-
-    // 冲突解决（整条二选一）；全解完自动继续同步
-    func resolve(_ conflict: FoodConflict, choice: SyncDiff.Resolution) {
-        SyncDiff.resolve(conflict, choice: choice)
-        recompute()
-        if diff.conflicts.isEmpty, showResolver {
-            showResolver = false
-            Task { await afterResolved() }
-        }
-    }
-
-    // 推送离线队列，再以服务端真值收尾；推送失败也尽力拉取（失败项留队列，状态显示部分失败）
-    private func pushAndFinalize() async throws {
-        var drainError: Error?
-        do { try await SyncEngine.drain() } catch { drainError = error }
-        let config = try await AppConfig.load()
-        let foods = try await API.getAllFoods(limit: config.maxPageSize)
-        let cats = try await API.getCategories()
-        OfflineStore.rebuildRecords(foods)
-        OfflineStore.saveCategories(cats["items"] as? [[String: Any]] ?? [])
-        SyncDiff.rebuildSnapshot(foods: foods)
-        SyncDiff.clearStash()
-        RemoteImageModel.shared.clearCache() // 图片缓存一并作废，配合广播让可见图重拉
-        NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
-        recompute()
-        refreshLog() // 重放后待上传项已翻成已到远端/失败
-        if let e = drainError {
-            syncStatus = "部分上传失败：\(e.localizedDescription)"
-        } else {
-            syncStatus = "同步完成，本地与远端一致"
-        }
-    }
-
-    // 检查更新：测试会话跳过（fixture 拦截不到 GitHub 语义，且保持冒烟截图确定）
-    func checkVersion() async {
-        guard !SmokeTour.enabled, !AutoTest.enabled else {
-            versionStatus = "测试构建 \(currentBuild)"
-            return
-        }
-        do {
-            let build = try await API.getLatestBuild()
-            remoteBuild = build
-            if currentBuild == 0 {
-                versionStatus = "远端 ipa-\(build)（本地构建号缺失，建议更新）"
-            } else if build > currentBuild {
-                versionStatus = "远端有新版本 ipa-\(build)，建议更新"
-            } else {
-                versionStatus = "已是最新版本"
-            }
-        } catch {
-            versionStatus = "远端版本获取失败"
-        }
-    }
-}
-
 struct SettingsView: View {
     @State private var model = SettingsViewModel()
 
@@ -160,7 +22,13 @@ struct SettingsView: View {
             model.recompute()
             model.refreshLog() // 其他页的写操作回来时刷新状态
         }
-        .task { await model.refreshDiff() } // 静默拉取远端，刷新 ↑/↓/⚠ 状态
+        .task { await model.refreshDiff() }
+        .refreshable { await model.refreshDiff(force: true) }
+        .onReceive(NotificationCenter.default.publisher(for: .myfoodDataSynced)) { _ in
+            guard !model.syncing, !model.showResolver else { return }
+            model.recompute()
+            model.refreshLog()
+        }
     }
 
     private var syncCard: some View {
@@ -179,7 +47,7 @@ struct SettingsView: View {
             syncButton
         }
         .padding(14)
-        .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         .sheet(isPresented: $model.showResolver) {
             ConflictResolverSheet(model: model)
         }
@@ -199,6 +67,10 @@ struct SettingsView: View {
         if model.syncing {
             pillButton("同步中…", background: Theme.primary.opacity(0.6), action: {})
                 .disabled(true)
+        } else if model.checking {
+            ProgressView().accessibilityLabel("正在检查远端")
+        } else if model.checkFailed {
+            pillButton("重试", background: Theme.primary) { Task { await model.refreshDiff(force: true) } }
         } else if !model.diff.conflicts.isEmpty {
             pillButton("解决冲突 (\(model.diff.conflicts.count))", background: Theme.primary) {
                 model.showResolver = true
@@ -208,8 +80,8 @@ struct SettingsView: View {
                 Task { await model.runManualSync() }
             }
         } else {
-            pillButton("已是最新", background: Color(white: 0.85), action: {})
-                .disabled(true)
+            Button("重新检查") { Task { await model.refreshDiff(force: true) } }
+                .font(.subheadline)
         }
     }
 
@@ -236,7 +108,7 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func logRow(_ e: SyncLogEntry) -> some View {
@@ -276,7 +148,7 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         .task { await model.checkVersion() }
     }
 
@@ -294,7 +166,7 @@ struct SettingsView: View {
                     .foregroundStyle(Color(UIColor.tertiaryLabel))
             }
             .padding(14)
-            .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
     }
@@ -315,7 +187,7 @@ struct ConflictResolverSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("以下记录本地和远端都有修改，请为每条选择保留哪个版本。")
+                    Text("请逐条选择保留哪个版本。每次选择立即生效，全部处理后自动同步。")
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                     ForEach(model.diff.conflicts) { conflict in
                         ConflictRow(conflict: conflict) { c, choice in
@@ -329,7 +201,7 @@ struct ConflictResolverSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("稍后继续") { dismiss() }
                 }
             }
         }
@@ -366,20 +238,20 @@ struct ConflictRow: View {
                     }
                 }
                 .padding(8)
-                .background(Color(white: 0.93), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
             }
             HStack(spacing: 10) {
                 Button { onResolve(conflict, .local) } label: {
                     Text("用本地版本")
                         .font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .padding(.horizontal, 12).frame(minHeight: 44)
                         .background(Theme.primary, in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
                 Button { onResolve(conflict, .remote) } label: {
                     Text("用远端版本")
                         .font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.primary)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .padding(.horizontal, 12).frame(minHeight: 44)
                         .background(Theme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
@@ -387,6 +259,6 @@ struct ConflictRow: View {
             }
         }
         .padding(12)
-        .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
     }
 }

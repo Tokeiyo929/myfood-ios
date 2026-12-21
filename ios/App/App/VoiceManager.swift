@@ -62,6 +62,8 @@ final class VoiceManager: NSObject {
         }
     }
 
+    func cancel() { finish() }
+
     func stop() {
         if isRecording {
             stopCapture()

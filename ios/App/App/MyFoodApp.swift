@@ -35,19 +35,8 @@ struct MyFoodApp: App {
     // 再排空队列自动补传——冲突记录的队列项跳过，留给手动同步解决冲突后推送
     static func startSync() {
         NetworkMonitor.shared.start()
-        let auto: () async throws -> Void = {
-            await SyncDiff.fetchAndStash()
-            try? await SyncEngine.drain(conflictIds: SyncDiff.compute().conflictIds)
-            // 收尾对账（对齐手动同步）：推送后重拉远端、以真值重建快照并清暂存。
-            // 否则 stash 停在推送前，自己刚推的内容会被误报为"远端更新/远端删除"
-            if let fresh = await SyncDiff.fetchAndStash(force: true) {
-                SyncDiff.rebuildSnapshot(foods: fresh)
-                SyncDiff.clearStash()
-                NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
-            }
-        }
-        NetworkMonitor.shared.onReconnect = { Task { try? await auto() } }
-        Task { try? await auto() }
+        NetworkMonitor.shared.onReconnect = { Task { await SyncEngine.automatic() } }
+        Task { await SyncEngine.automatic() }
     }
 
     var body: some Scene {
@@ -82,6 +71,11 @@ struct RootView: View {
                 .tag(AppTab.settings)
         }
         .tint(Theme.primary)
+        .onReceive(NotificationCenter.default.publisher(for: .myfoodDataSynced)) { _ in
+            app.history.needsRefresh = true
+            app.foodMap.needsRefresh = true
+            if app.tab == .map { app.foodMap.onAppear() }
+        }
     }
 }
 
@@ -96,12 +90,18 @@ final class AppModel {
     static let shared = AppModel()
 
     var tab: AppTab = .history
-    var historyPath: [Int] = [] // 历史 tab 导航栈（详情页）
+    var historyPath: [Int] = [] {
+        didSet {
+            if historyPath.last != nil && historyPath.last != oldValue.last {
+                detail = DetailViewModel()
+            }
+        }
+    }
     var daysPath: [TrackDestination] = [] // 轨迹 tab 导航栈（每日记录/某天）
     var settingsPath: [String] = [] // 设置 tab 导航栈（时令蔬菜等二级页）
 
     let history = HistoryViewModel()
-    let detail = DetailViewModel()
+    private(set) var detail = DetailViewModel()
     let foodMap = FoodMapViewModel()
     let tracks = TrackViewModel()
     let dayVM = TrackViewModel()
