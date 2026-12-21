@@ -419,8 +419,7 @@ let schemaPromise;
 // 播放计数。
 
 // 最新发版(供设置页检查更新):tag 形如 ipa-<run号>;GitHub API 结果缓存 10 分钟。
-// 匿名 GitHub API 限额 60 次/时且按 IP 计——Cloudflare 出口 IP 全平台共享,必然 403,
-// 所以必须带 GITHUB_TOKEN(secret);拉取失败时回退旧缓存,不让设置页整卡报错。
+// 私有仓库的 Release 需要 GITHUB_TOKEN 读取。刷新失败时回退旧缓存。
 let releaseCache = { at: 0, data: null };
 async function latestRelease(env) {
   const now = Date.now();

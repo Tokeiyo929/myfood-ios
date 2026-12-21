@@ -4,9 +4,10 @@ Cloudflare Worker API，使用 Neon PostgreSQL 与腾讯 COS，为 MyFood iOS �
 
 ## 本地验证
 
-需要 Node.js 24：
+使用 Node.js 24，从仓库根目录运行：
 
 ```sh
+cd worker
 npm ci
 npm test
 npx wrangler deploy --dry-run
@@ -14,7 +15,13 @@ npx wrangler deploy --dry-run
 
 `npm test` 用 Node 内置测试器执行真实 Worker handler。数据库查询交给 PGlite（PostgreSQL WASM），覆盖实际 SQL、JSONB、索引、事务性建表和旧库升级；COS、腾讯监控、GitHub 使用受控响应，未配置的外部请求直接失败。PGlite 仅用于开发测试，不打进 Worker。
 
-GitHub Actions 执行相同回归与打包检查，不执行数据库迁移或部署。VM Modules 的 experimental warning 来自 Node 测试隔离接口。
+GitHub Actions 的 [Worker regression](../.github/workflows/check-worker.yml) 执行相同回归与打包检查，不执行数据库迁移或部署。VM Modules 的 experimental warning 来自 Node 测试隔离接口。
+
+## 自动部署
+
+Cloudflare Workers Builds 关联私有仓库 `Tokeiyo929/myfood-ios`。生产分支为 `master`，构建目录为 `worker`，监听仓库根目录下的 `worker/**`。构建环境使用 `NODE_VERSION=24`，安装依赖后运行 `npm test`，通过后执行 `npx wrangler deploy`。其他分支使用 `npx wrangler preview`。仅改 iOS 时不会重新部署后端。
+
+排查发布问题时，在 Cloudflare 的 `myfood-worker` 部署记录中核对提交 SHA，再检查 `/api/config` 和 `/api/version`。生产凭据保留在 Worker 运行时，构建测试无需数据库或 COS 凭据。
 
 ## 运行配置
 
@@ -22,11 +29,11 @@ GitHub Actions 执行相同回归与打包检查，不执行数据库迁移或�
 
 - `DATABASE_URL`：Neon 连接。
 - `COS_SECRET_ID` / `COS_SECRET_KEY`：图片签名、上传、列表与删除。
-- `GITHUB_TOKEN`：查询 iOS 最新 release，避免共享出口的匿名 API 限额。
+- `GITHUB_TOKEN`：读取私有仓库的最新 Release。细粒度令牌只需授予 `Tokeiyo929/myfood-ios` 的 Contents 读取权限。该令牌仅供后端检查版本，下载 IPA 需登录有仓库权限的账号。
 - `CLEANUP_TOKEN`：手动清理需匹配 `X-Cleanup-Token`；未配置时拒绝调用。
 - `PLAYLIST_BACKUP_TOKEN` 用于设备播放次数同步，客户端通过 `X-Backup-Token` 提交。未配置时返回 401。
 
-凭证不写入仓库。开发使用 `npm run dev`；正式发布使用现有 Cloudflare 部署流程或 `npm run deploy`。
+凭证不写入仓库。在 `worker/` 中使用 `npm run dev` 开发，生产发布由 Cloudflare 自动执行。
 
 ## 数据库升级
 
