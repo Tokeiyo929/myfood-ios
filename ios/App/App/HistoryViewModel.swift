@@ -86,7 +86,7 @@ final class HistoryViewModel {
             let visible = OfflineStore.mergeRecords(items)
             let q = query.trimmingCharacters(in: .whitespaces).lowercased()
             let pending = OfflineStore.pendingMutations()
-            let localIDs = Set(pending.compactMap { $0.localId ?? $0.serverId })
+            let localIDs = Set(pending.filter { $0.kind != "delete" }.compactMap { $0.localId ?? $0.serverId })
             let locals = reset ? localIDs.compactMap { OfflineStore.record(id: $0) }
                 .filter { OfflineStore.matches($0, query: q) }.sorted(by: OfflineStore.sortRecords) : []
             let pageItems = visible.filter { !localIDs.contains($0["id"] as? Int ?? 0) }

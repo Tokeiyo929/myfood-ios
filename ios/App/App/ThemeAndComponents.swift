@@ -144,10 +144,6 @@ struct RemoteImage: View {
     @State private var current: UIImage?
 }
 
-extension Notification.Name {
-    static let myfoodDataSynced = Notification.Name("myfood.dataSynced")
-}
-
 // 轻提示（对齐原 Toast）
 struct ToastModifier: ViewModifier {
     @Binding var message: String?

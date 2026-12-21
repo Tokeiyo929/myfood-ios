@@ -458,6 +458,10 @@ final class NetworkMonitor {
 
 // ============ 同步引擎：恢复联网后按序重放离线队列 ============
 
+extension Notification.Name {
+    static let myfoodDataSynced = Notification.Name("myfood.dataSynced")
+}
+
 @MainActor
 enum SyncEngine {
     private static var syncing: Task<Void, Error>?

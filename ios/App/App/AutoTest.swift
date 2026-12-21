@@ -104,6 +104,7 @@ enum AutoTest {
             return app.history.loaded && app.history.recordIDs == [80]
         }
         check(app.history.recordIDs == [80] && !app.history.loading, "慢旧搜索不阻挡、不覆盖最新搜索")
+        FixtureProtocol.responseDelay = { _ in 0 }
         let submitted = HistoryViewModel()
         let start = TestFixture.requests.count
         submitted.search = "测试记录 79"
