@@ -710,18 +710,8 @@ export default {
         const params = [];
         const filters = [];
         if (search) {
-          // 每个词都要在同一条记录中命中，允许跨字段或不同原料。NULL 不算命中。
-          params.push(JSON.stringify(search.split(/\s+/).map(containsPattern)));
-          filters.push(`NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements_text($1::jsonb) AS terms(pattern)
-            WHERE (
-              name ILIKE pattern OR brand_name ILIKE pattern OR origin_country ILIKE pattern
-              OR manufacturer ILIKE pattern OR companions ILIKE pattern OR EXISTS (
-                SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing
-                WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE pattern
-              )
-            ) IS NOT TRUE
-          )`);
+          params.push(containsPattern(search));
+          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR companions ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
         }
         if (category) {
           params.push(category);

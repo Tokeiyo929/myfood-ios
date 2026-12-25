@@ -293,24 +293,6 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   assert.equal((await call('/api/foods?search=老张')).body.total, 1);
 });
 
-test('food search requires every term across fields and ingredients before pagination', async () => {
-  await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] });
-  const first = await create({ name: '抹茶泡芙', brand_name: 'ABC' });
-  const second = await create({ name: '抹茶蛋糕', brand_name: 'ABC', client_key: 'cake', categories: [] });
-  await create({ name: '泡芙', brand_name: 'ABC', client_key: 'plain', ingredients: [] });
-  const find = async (query, extra = '') => {
-    const result = await call('/api/foods?search=' + encodeURIComponent(query) + extra);
-    assert.equal(result.status, 200);
-    return [result.body.total, result.body.items.map(row => row.id)];
-  };
-  assert.deepEqual(await find('  泡芙   抹茶　abc  '), [1, [first]]);
-  assert.deepEqual(await find('鸡蛋 奶油 抹茶', '&limit=1&page=2'), [2, [first]]);
-  assert.deepEqual(await find('抹茶 ABC', '&limit=1'), [2, [second]]);
-  assert.deepEqual(await find('抹茶 ABC', '&category=法国&today=1'), [1, [first]]);
-  assert.deepEqual(await find('泡芙 蛋糕'), [0, []]);
-  assert.equal((await find(' 　'))[0], 3);
-});
-
 test('categories and ingredients upsert, search and pagination', async () => {
   assert.equal((await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] })).body.processed, 1);
   await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '意大利' }] });
