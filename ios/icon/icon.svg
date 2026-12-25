@@ -1,33 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>觅食记 · 荷包蛋定位针</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3a8560"/>
-      <stop offset="1" stop-color="#1d4733"/>
+    <radialGradient id="jade" cx="28%" cy="0%" r="108%">
+      <stop stop-color="#4bc588"/>
+      <stop offset=".55" stop-color="#169662"/>
+      <stop offset="1" stop-color="#076044"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".40" y2="1">
+      <stop stop-color="#fffef3"/>
+      <stop offset=".65" stop-color="#fff3cd"/>
+      <stop offset="1" stop-color="#efbf76"/>
     </linearGradient>
-    <linearGradient id="bowl" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#d9e5dd"/>
+    <radialGradient id="white" cx="38%" cy="30%" r="74%">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".64" stop-color="#fffcf0"/>
+      <stop offset="1" stop-color="#ffeaba"/>
+    </radialGradient>
+    <radialGradient id="yolk" cx="40%" cy="28%" r="72%">
+      <stop stop-color="#ffeb78"/>
+      <stop offset=".52" stop-color="#ffcb26"/>
+      <stop offset=".85" stop-color="#ffa013"/>
+      <stop offset="1" stop-color="#f68913"/>
+    </radialGradient>
+    <linearGradient id="tongue" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#ca3440"/>
+      <stop offset="1" stop-color="#ff685a"/>
     </linearGradient>
+    <filter id="soft" x="-50%" y="-100%" width="200%" height="300%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="blur" x="-50%" y="-100%" width="200%" height="300%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <!-- 蛋白的下沿收成定位针的尖端 -->
+    <path id="pin" d="M512 829
+      C478 829 429 725 337 681
+      C238 634 146 611 152 506
+      C156 435 205 407 211 327
+      C219 219 292 169 395 163
+      C462 159 499 113 590 131
+      C683 149 698 235 779 282
+      C870 335 904 432 852 524
+      C809 600 798 629 688 678
+      C591 721 550 829 512 829Z"/>
   </defs>
 
-  <!-- 背景 -->
-  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#jade)"/>
+  <ellipse cx="512" cy="879" rx="110" ry="20" fill="#003f30" opacity=".40" filter="url(#blur)"/>
+  <use xlink:href="#pin" y="41" fill="#00382a" opacity=".38" filter="url(#soft)"/>
+  <use xlink:href="#pin" y="18" fill="url(#rim)"/>
+  <use xlink:href="#pin" fill="url(#white)"/>
+  <path d="M223 332 C230 235 295 181 397 174 C467 170 506 124 583 139
+           C509 139 475 195 397 201 C312 207 257 241 223 332Z" fill="#fff"/>
 
-  <!-- 蒸汽 -->
-  <path d="M392 400 C368 356 412 330 390 286" stroke="#cfe6d8" stroke-width="30" fill="none" stroke-linecap="round" opacity="0.95"/>
-  <path d="M632 400 C608 356 652 330 630 286" stroke="#cfe6d8" stroke-width="30" fill="none" stroke-linecap="round" opacity="0.95"/>
+  <circle cx="512" cy="455" r="204" fill="#ee8c14" opacity=".35" filter="url(#blur)"/>
+  <circle cx="512" cy="437" r="206" fill="url(#yolk)"/>
+  <path d="M375 361 Q393 321 438 304" fill="none" stroke="#fffbe0" stroke-width="28" stroke-linecap="round" opacity=".86"/>
+  <circle cx="481" cy="291" r="11" fill="#fffbe0" opacity=".8"/>
 
-  <!-- 筷子 -->
-  <rect x="620" y="330" width="24" height="330" rx="12" transform="rotate(30 632 495)" fill="#e9d9b5"/>
-  <rect x="676" y="330" width="24" height="330" rx="12" transform="rotate(38 688 495)" fill="#dcc79c"/>
-
-  <!-- 定位针（美食地图/轨迹主题） -->
-  <path d="M512 60 C458 60 418 102 418 154 C418 220 512 292 512 292 C512 292 606 220 606 154 C606 102 566 60 512 60 Z" fill="#f2b33d"/>
-  <circle cx="512" cy="150" r="36" fill="#1d4733"/>
-
-  <!-- 碗 -->
-  <rect x="236" y="428" width="552" height="60" rx="30" fill="#ffffff"/>
-  <path d="M280 488 H744 C744 664 638 780 512 780 C386 780 280 664 280 488 Z" fill="url(#bowl)"/>
-  <path d="M312 488 C312 640 400 748 512 748 C624 748 712 640 712 488 Z" fill="#c9d8ce" opacity="0.55"/>
-  <rect x="448" y="780" width="128" height="52" rx="16" fill="#d9e5dd"/>
+  <!-- 笑脸 -->
+  <g transform="rotate(-8 512 437)">
+    <g fill="#412918">
+      <rect x="403" y="410" width="40" height="62" rx="20"/>
+      <rect x="581" y="410" width="40" height="62" rx="20"/>
+    </g>
+    <path d="M522 542 L545 570 C579 607 631 555 596 523 L568 503Z" fill="url(#tongue)"/>
+    <path d="M435 498 C463 559 564 555 584 492" fill="none" stroke="#412918" stroke-width="25" stroke-linecap="round"/>
+  </g>
 </svg>
