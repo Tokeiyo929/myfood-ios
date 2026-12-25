@@ -81,6 +81,50 @@ test('retired music routes keep older clients working without touching the datab
   assert.deepEqual(queries, []);
 });
 
+test('music identity is verified by Bilibili, replay is scoped to an active server session', async () => {
+  const login = '/api/music/session', url = '/api/music/state';
+  const state = { library: [{ bvid: 'BV1d6Et6WE8E', cid: 42 }], local_play_counts: { BV1d6Et6WE8E: 7 },
+    local_playlists: { commute: ['BV1d6Et6WE8E'] }, local_search_history: ['test'] };
+  assert.equal((await call(url)).status, 401);
+  assert.equal((await call(login, 'POST', { mid: '123' })).status, 401);
+  assert.equal((await call(login, 'POST', { sessdata: 'x; DedeUserID=123' })).status, 401);
+  remote = () => Response.json({ code: -101, data: { isLogin: false } });
+  assert.equal((await call(login, 'POST', { sessdata: 'invalid' })).status, 401);
+  remote = () => new Response('', { status: 412 });
+  assert.equal((await call(login, 'POST', { sessdata: 'blocked' })).status, 502);
+  assert.equal(queries.length, 0);
+  remote = (endpoint, options) => {
+    assert.equal(endpoint, 'https://api.bilibili.com/x/web-interface/nav');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ code: 0, data: { mid: options.headers.Cookie === 'SESSDATA=good' ? 123 : 456, isLogin: true } });
+  };
+  const { body: a } = await call(login, 'POST', { sessdata: 'good', mid: 456 });
+  assert.equal(a.mid, '123');
+  const auth = { Authorization: 'Bearer ' + a.token };
+  assert.deepEqual((await call(url, 'GET', undefined, auth)).body, { mid: '123', revision: 0, state: {} });
+  assert.equal((await call(url, 'PUT', { revision: 0, state: { ...state, bilibili_sessdata: 'no' } }, auth)).status, 400);
+  assert.equal((await call(url, 'PUT', { revision: 0, state, mid: 456 }, auth)).body.revision, 1);
+  assert.equal((await call(url, 'PUT', { revision: 0, state }, auth)).status, 409);
+  assert.deepEqual((await call(url, 'GET', undefined, auth)).body.state, state);
+  assert.equal((await call(url, 'PUT', { revision: 1, state }, auth)).body.revision, 2);
+  await db.query("UPDATE music_accounts SET state = jsonb_set(state, '{local_play_counts,BV1d6Et6WE8E}', '12') WHERE bili_mid='123'");
+  assert.equal((await call(url, 'PUT', { revision: 2, state }, auth)).status, 409);
+  assert.equal((await call(url, 'GET', undefined, auth)).body.state.local_play_counts.BV1d6Et6WE8E, 12);
+  const songs = await db.query('SELECT bili_mid, video_id, play_count FROM music_account_songs');
+  assert.deepEqual(songs.rows, [{ bili_mid: '123', video_id: 'BV1d6Et6WE8E', play_count: '12' }]);
+  const lists = await db.query('SELECT * FROM music_account_playlists');
+  assert.deepEqual(lists.rows, [{ bili_mid: '123', playlist_name: 'commute', tracks: ['BV1d6Et6WE8E'] }]);
+  const { body: b } = await call(login, 'POST', { sessdata: 'other' });
+  const other = { Authorization: 'Bearer ' + b.token };
+  assert.deepEqual((await call(url + '?mid=123', 'GET', undefined, other)).body.state, {});
+  assert.equal((await call(url, 'PUT', { revision: 3, state, mid: '123' }, other)).status, 409);
+  assert.equal((await call(login, 'DELETE', undefined, auth)).status, 200);
+  assert.equal((await call(url, 'GET', undefined, auth)).status, 401);
+  await db.query("UPDATE music_sessions SET expires_at = now() - interval '1 minute'");
+  assert.equal((await call(url, 'GET', undefined, other)).status, 401);
+  assert.deepEqual(errors, []);
+});
+
 test('device playback totals are authenticated, cumulative, and idempotent', async () => {
   const url = '/api/music/device-plays';
   const headers = { 'x-backup-token': 'test-backup-token' };
@@ -247,6 +291,24 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   assert.equal((await call('/api/foods?search=日本')).body.total, 1);
   assert.equal((await call(`/api/foods/${id}`, 'PATCH', { fields: { companions: '老张' } })).status, 200);
   assert.equal((await call('/api/foods?search=老张')).body.total, 1);
+});
+
+test('food search requires every term across fields and ingredients before pagination', async () => {
+  await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] });
+  const first = await create({ name: '抹茶泡芙', brand_name: 'ABC' });
+  const second = await create({ name: '抹茶蛋糕', brand_name: 'ABC', client_key: 'cake', categories: [] });
+  await create({ name: '泡芙', brand_name: 'ABC', client_key: 'plain', ingredients: [] });
+  const find = async (query, extra = '') => {
+    const result = await call('/api/foods?search=' + encodeURIComponent(query) + extra);
+    assert.equal(result.status, 200);
+    return [result.body.total, result.body.items.map(row => row.id)];
+  };
+  assert.deepEqual(await find('  泡芙   抹茶　abc  '), [1, [first]]);
+  assert.deepEqual(await find('鸡蛋 奶油 抹茶', '&limit=1&page=2'), [2, [first]]);
+  assert.deepEqual(await find('抹茶 ABC', '&limit=1'), [2, [second]]);
+  assert.deepEqual(await find('抹茶 ABC', '&category=法国&today=1'), [1, [first]]);
+  assert.deepEqual(await find('泡芙 蛋糕'), [0, []]);
+  assert.equal((await find(' 　'))[0], 3);
 });
 
 test('categories and ingredients upsert, search and pagination', async () => {

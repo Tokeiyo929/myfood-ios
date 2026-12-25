@@ -26,8 +26,8 @@ const NUTRITION_FLAGS = new Set(CONFIG.nutritionFlags);
 const EXIF_LIMITS = { ifdEntries: 64, gpsEntries: 32, asciiLength: 256 };
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Cleanup-Token",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Cleanup-Token",
 };
 
 function calcGps(dv, base, gpsPtr, little) {
@@ -460,6 +460,39 @@ async function initSchema(sql) {
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS altitude DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS speed DOUBLE PRECISION;
     ALTER TABLE track_points ADD COLUMN IF NOT EXISTS heading DOUBLE PRECISION;
+    CREATE TABLE IF NOT EXISTS music_accounts (
+      bili_mid TEXT PRIMARY KEY CHECK (bili_mid ~ '^[1-9][0-9]{0,18}$'),
+      revision BIGINT NOT NULL DEFAULT 1,
+      state JSONB NOT NULL CHECK (jsonb_typeof(state) = 'object'),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS music_sessions (
+      token_hash TEXT PRIMARY KEY,
+      bili_mid TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS music_sessions_expiry ON music_sessions(expires_at);
+    CREATE OR REPLACE VIEW music_account_songs AS
+      SELECT DISTINCT ON (a.bili_mid, part->>'bvid') a.bili_mid, part->>'bvid' AS video_id,
+        COALESCE(part->>'videoTitle', part->>'title') AS title, part->>'artist' AS artist,
+        a.state->'local_play_history_parts'->>(part->>'bvid') AS last_cid,
+        a.state->'local_play_history'->>(part->>'bvid') AS last_played_epoch,
+        COALESCE(a.state->'local_play_counts'->>(part->>'bvid'), '0') AS play_count,
+        COALESCE((a.state->'local_liked_bvids') ? (part->>'bvid'), false) AS liked
+      FROM music_accounts a CROSS JOIN LATERAL jsonb_array_elements(a.state->'library') WITH ORDINALITY AS t(part, pos)
+      ORDER BY a.bili_mid, part->>'bvid', pos;
+    CREATE OR REPLACE VIEW music_account_playlists AS
+      SELECT a.bili_mid, p.key AS playlist_name, p.value AS tracks
+      FROM music_accounts a CROSS JOIN LATERAL jsonb_each(a.state->'local_playlists') AS p;
+    CREATE OR REPLACE FUNCTION music_bump_revision() RETURNS trigger LANGUAGE plpgsql AS $music$
+    BEGIN
+      NEW.revision := OLD.revision + 1;
+      NEW.updated_at := now();
+      RETURN NEW;
+    END
+    $music$;
+    CREATE OR REPLACE TRIGGER music_account_revision BEFORE UPDATE ON music_accounts
+      FOR EACH ROW EXECUTE FUNCTION music_bump_revision();
     CREATE TABLE IF NOT EXISTS music_play_counts (
       video_id TEXT PRIMARY KEY CHECK (video_id ~ '^BV[0-9A-Za-z]{10}$'),
       play_count BIGINT NOT NULL CHECK (play_count > 0)
@@ -471,6 +504,102 @@ async function initSchema(sql) {
 function ensureSchema(sql) {
   if (!schemaPromise) schemaPromise = initSchema(sql).catch(error => { schemaPromise = null; throw error; });
   return schemaPromise;
+}
+
+// The account ID comes exclusively from Bilibili or an unexpired server session.
+const musicFields = new Set([
+  "local_play_counts", "local_liked_bvids", "local_liked_titles", "local_liked_synced",
+  "song_match_history", "local_bilibili_fav_bvids", "local_playlist_covers", "local_playlist_sort_keys",
+  "local_playlists", "local_playlist_pins", "local_playlist_groups", "local_playlist_descriptions",
+  "local_fav_subscriptions", "local_video_quality_qn", "local_cache_quota_mb", "local_audio_quality_id",
+  "local_subtitle_lan", "local_download_quality_id", "local_cellular_quality_id", "local_repeat_mode",
+  "local_shuffle_on", "local_volume", "local_volume_muted", "local_precache_wifi_only",
+  "local_smart_downloads_enabled", "local_cache_list_sort", "local_cache_list_query", "local_search_face_term",
+  "local_search_face_duration", "local_search_face_kind", "local_crossfade_seconds", "local_data_saver_on",
+  "local_video_playback_on", "local_lyric_scale", "local_track_video_modes", "local_color_scheme",
+  "local_queue_snapshot", "local_queue_cursor", "local_queue_origin", "local_play_history",
+  "local_play_history_parts", "local_play_history_titles", "local_play_history_pics", "local_search_history",
+  "local_radio_on", "local_radio_seed_title", "local_lyrics_translation_on", "loudness_normalization_on",
+  "loudness_target_lufs", "skip_silence_on", "route_resume_auto_play", "network_resume_auto_play",
+  "haptics_on", "download_notify_on", "historyBucket", "collapsedPlaylistGroups",
+  "favsync_auto_on", "playlistGroupOrder", "playlistPageOrder", "playlistViewModeIsGrid",
+  "subtitle_cc_on", "video_gravity", "library", "cover_images",
+  "local_loudness_lufs", "local_silence_windows", "local_lyrics_text", "local_lyrics_payload",
+]);
+const musicLimit = 8 * 1024 * 1024;
+async function sessionDigest(token) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function musicLogin(request, sql) {
+  if (request.method !== "POST") return json({ error: "method" }, 405);
+  if (Number(request.headers.get("content-length")) > 4096) return json({ error: "size" }, 413);
+  const body = await request.json().catch(() => null);
+  const cookie = body?.sessdata;
+  if (typeof cookie !== "string" || !/^[^;\s\x00-\x1f\x7f]{1,2048}$/.test(cookie)) {
+    return json({ error: "invalid_session" }, 401);
+  }
+  // No cookies, profile data, Bili credentials or client-supplied IDs are persisted.
+  let nav;
+  try {
+    const response = await fetch("https://api.bilibili.com/x/web-interface/nav", {
+      redirect: "error",
+      headers: { Cookie: "SESSDATA=" + cookie, Referer: "https://www.bilibili.com/", "User-Agent": "Mozilla/5.0" },
+    });
+    if (!response.ok) return json({ error: "identity_unavailable" }, 502);
+    nav = await response.json();
+  } catch { return json({ error: "identity_unavailable" }, 502); }
+  const mid = String(nav?.data?.mid ?? "");
+  if (nav?.code !== 0 || nav.data?.isLogin !== true || !/^[1-9]\d{0,18}$/.test(mid)) {
+    return json({ error: "invalid_session" }, 401);
+  }
+  await ensureSchema(sql);
+  const token = crypto.randomUUID() + crypto.randomUUID();
+  const hash = await sessionDigest(token);
+  await sql`WITH expired AS (DELETE FROM music_sessions WHERE expires_at <= now())
+    INSERT INTO music_sessions(token_hash, bili_mid, expires_at)
+    VALUES (${hash}, ${mid}, now() + interval '12 hours')`;
+  return json({ mid, token });
+}
+
+async function musicAccount(request, sql, path) {
+  if (path === "/api/music/session" && request.method !== "DELETE") return musicLogin(request, sql);
+  const match = /^Bearer ([a-f0-9-]{72})$/.exec(request.headers.get("Authorization") || "");
+  if (!match) return json({ error: "unauthorized" }, 401);
+  await ensureSchema(sql);
+  const hash = await sessionDigest(match[1]);
+  if (path === "/api/music/session") {
+    await sql`DELETE FROM music_sessions WHERE token_hash = ${hash}`;
+    return json({ signedOut: true });
+  }
+  const [session] = await sql`SELECT bili_mid FROM music_sessions
+    WHERE token_hash = ${hash} AND expires_at > now()`;
+  if (!session) return json({ error: "unauthorized" }, 401);
+  const mid = session.bili_mid;
+  if (request.method === "GET") {
+    const [row] = await sql`SELECT revision, state FROM music_accounts WHERE bili_mid = ${mid}`;
+    return json({ mid, revision: Number(row?.revision ?? 0), state: row?.state ?? {} });
+  }
+  if (request.method !== "PUT") return json({ error: "method" }, 405);
+  if (Number(request.headers.get("content-length")) > musicLimit) return json({ error: "size" }, 413);
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).length > musicLimit) return json({ error: "size" }, 413);
+  let body;
+  try { body = JSON.parse(raw); } catch { return json({ error: "invalid" }, 400); }
+  const revision = body?.revision, state = body?.state;
+  if (!Number.isSafeInteger(revision) || revision < 0 || !state || typeof state !== "object"
+      || Array.isArray(state) || Object.keys(state).some(key => !musicFields.has(key))
+      || !Array.isArray(state.library)) return json({ error: "invalid" }, 400);
+  const data = JSON.stringify(state);
+  // A stale device must read and reconcile, never overwrite a newer snapshot.
+  const rows = revision === 0
+    ? await sql`INSERT INTO music_accounts(bili_mid, state) VALUES (${mid}, ${data}::jsonb)
+        ON CONFLICT DO NOTHING RETURNING revision`
+    : await sql`UPDATE music_accounts SET state = ${data}::jsonb
+        WHERE bili_mid = ${mid} AND revision = ${revision} RETURNING revision`;
+  if (!rows.length) return json({ error: "conflict" }, 409);
+  return json({ mid, revision: Number(rows[0].revision) });
 }
 
 export default {
@@ -496,6 +625,10 @@ export default {
 
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
+      if (path === "/api/music/session" || path === "/api/music/state") {
+        try { return await musicAccount(request, sql, path); }
+        catch { return json({ error: "music_storage_unavailable" }, 503); }
+      }
       // 播放次数回读（闭环另一半）：POST 上报走单调 max upsert，GET 取回
       // 跨设备合并后的聚合，供重装/新机把计数拉回本地。同一 token 门禁；
       // int8 以 int 输出（本地计数本来就是 Int，字面量直接可用）。
@@ -577,8 +710,18 @@ export default {
         const params = [];
         const filters = [];
         if (search) {
-          params.push(containsPattern(search));
-          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR companions ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
+          // 每个词都要在同一条记录中命中，允许跨字段或不同原料。NULL 不算命中。
+          params.push(JSON.stringify(search.split(/\s+/).map(containsPattern)));
+          filters.push(`NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text($1::jsonb) AS terms(pattern)
+            WHERE (
+              name ILIKE pattern OR brand_name ILIKE pattern OR origin_country ILIKE pattern
+              OR manufacturer ILIKE pattern OR companions ILIKE pattern OR EXISTS (
+                SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing
+                WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE pattern
+              )
+            ) IS NOT TRUE
+          )`);
         }
         if (category) {
           params.push(category);

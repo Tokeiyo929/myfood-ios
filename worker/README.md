@@ -31,7 +31,7 @@ Cloudflare Workers Builds 关联私有仓库 `Tokeiyo929/myfood-ios`。生产分
 - `COS_SECRET_ID` / `COS_SECRET_KEY`：图片签名、上传、列表与删除。
 - `GITHUB_TOKEN`：读取私有仓库的最新 Release。细粒度令牌只需授予 `Tokeiyo929/myfood-ios` 的 Contents 读取权限。该令牌仅供后端检查版本，下载 IPA 需登录有仓库权限的账号。
 - `CLEANUP_TOKEN`：手动清理需匹配 `X-Cleanup-Token`；未配置时拒绝调用。
-- `PLAYLIST_BACKUP_TOKEN` 用于设备播放次数同步，客户端通过 `X-Backup-Token` 提交。未配置时返回 401。
+- `PLAYLIST_BACKUP_TOKEN` 仅用于旧版设备播放次数同步，客户端通过 `X-Backup-Token` 提交。未配置时返回 401。
 
 凭证不写入仓库。在 `worker/` 中使用 `npm run dev` 开发，生产发布由 Cloudflare 自动执行。
 
@@ -65,12 +65,20 @@ npm run db:migrate
 - `/api/stats` 分别报告监控和 COS 错误；COS 列表缓存 10 分钟。清理重新列桶，记录成功和失败 key。
 - `/api/version` 缓存 10 分钟；刷新失败可返回已有缓存，没有旧缓存则报错。
 
-## 旧版音乐客户端兼容
+## 音乐账号与 Neon
 
-旧版设备可调用受保护的 `/api/music/device-plays` 读写播放次数。当前 iOS 主应用不含音乐页面。
+先部署 Worker，再发布音乐客户端。沿用已有的 `DATABASE_URL`，首次初始化会自动建表、视图和版本触发器。此次升级无需执行旧的删表迁移。
 
-For an existing deployment, deploy the Worker before applying the music migration. The migration creates the two-column play count table and drops the retired catalog table. The retired playlist backup table is dropped by `migrations/drop-playlist-backups.sql`.
+- `POST /api/music/session` 临时接收扫码后的 SESSDATA，向 B 站 nav 接口核实登录状态和 UID。凭据不入库，禁止记录请求体。返回的 Bearer 会话有效期为 12 小时，`music_sessions` 只保存令牌摘要、UID 和过期时间。`DELETE /api/music/session` 撤销当前会话。
+- `GET /api/music/state` 读取会话账号的 revision 和 state。没有数据时 revision 为 0。`PUT /api/music/state` 提交同一版本和合并后的完整快照，请求体上限 8 MiB。版本不一致返回 409，客户端需重读。UID 只由会话决定。
+- 首次验证会合并设备原有数据。歌曲按 BVID 展示，原始曲库保留分 P。歌单、喜欢、收藏夹订阅、历史、队列、封面、歌词、分析数据和偏好保存在 JSONB 中。下载的音视频、登录凭据和设备标识不入快照。
 
-```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/replace_music_tracks.sql
+在 Neon SQL Editor 将示例 UID 换成账号页显示的数字即可查询。直接更新 `music_accounts.state` 时，触发器自动递增版本并更新时间。请保持字段名和类型不变。
+
+```sql
+SELECT bili_mid, revision, updated_at, state FROM music_accounts WHERE bili_mid = '123456';
+SELECT * FROM music_account_songs WHERE bili_mid = '123456';
+SELECT * FROM music_account_playlists WHERE bili_mid = '123456';
 ```
+
+旧设备仍可通过 `/api/music/device-plays` 读写全局计数。该表缺少 UID，不自动并入个人账号。
