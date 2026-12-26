@@ -709,9 +709,19 @@ export default {
         await ensureSchema(sql);
         const params = [];
         const filters = [];
+        let from = "FROM foods";
         if (search) {
-          params.push(containsPattern(search));
-          filters.push("(name ILIKE $1 OR brand_name ILIKE $1 OR origin_country ILIKE $1 OR manufacturer ILIKE $1 OR companions ILIKE $1 OR EXISTS (SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE $1))");
+          // 每个不同的词只计一次，即使它出现在多个字段或多种原料中。
+          const terms = [...new Set(search.toLowerCase().split(/\s+/))];
+          params.push(JSON.stringify(terms.map(containsPattern)));
+          from += ` JOIN LATERAL (
+            SELECT COUNT(*) AS hits FROM jsonb_array_elements_text($1::jsonb) AS terms(pattern)
+            WHERE name ILIKE pattern OR brand_name ILIKE pattern OR origin_country ILIKE pattern
+              OR manufacturer ILIKE pattern OR companions ILIKE pattern OR EXISTS (
+                SELECT 1 FROM jsonb_array_elements(ingredients::jsonb) AS ing
+                WHERE (CASE WHEN jsonb_typeof(ing) = 'string' THEN ing #>> '{}' ELSE ing->>'name' END) ILIKE pattern
+              )
+          ) AS score ON score.hits > 0`;
         }
         if (category) {
           params.push(category);
@@ -719,8 +729,9 @@ export default {
         }
         const lastModified = "(modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1))";
         if (today) filters.push(`${lastModified} = to_char(now(), 'YYYY-MM-DD')`);
-        const base = filters.length ? `FROM foods WHERE ${filters.join(" AND ")}` : "FROM foods";
-        const result = await queryPage(sql, { columns: FOOD_COLUMNS, base, order: `${lastModified} DESC, id DESC`, params, paging });
+        const base = filters.length ? `${from} WHERE ${filters.join(" AND ")}` : from;
+        const order = (search ? "score.hits DESC, " : "") + `${lastModified} DESC, id DESC`;
+        const result = await queryPage(sql, { columns: FOOD_COLUMNS, base, order, params, paging });
         const items = await Promise.all(result.items.map(row => foodFromRow(env, row)));
         return json({ items, total: result.total });
       }

@@ -1,6 +1,6 @@
 # MyFood Worker
 
-Cloudflare Worker API，使用 Neon PostgreSQL 与腾讯 COS，为 MyFood iOS 提供美食记录、图片、类别与原料、排名、轨迹、摘抄、统计和版本查询。
+Cloudflare Worker API，使用 Neon PostgreSQL 与腾讯 COS，为 MyFood iOS 提供美食记录、图片、类别与原料、排名、摘抄、统计和版本查询。山河手帖复用原有轨迹读写接口和数据表。
 
 ## 本地验证
 
@@ -61,7 +61,7 @@ npm run db:migrate
 - 价格返回 `null` 或 `[原价, 折扣价]`，支持仅折扣价；worth_it 写 Bool/null、读 yes/no/空字符串。
 - modify_at 每天最多追加一次；复购为日期数减一；仅修改 category_rank 不追加日期。
 - 图片 GET 签名 7 天；上传保留 20 MiB 上限、90 秒超时、JPEG/HEIC 日期和 GPS 解析。无 EXIF 不影响上传。
-- 轨迹保存 WGS-84；国内 GCJ-02 显示纠偏在客户端处理。
+- 轨迹由山河手帖记录，保存 WGS-84，国内 GCJ-02 显示纠偏在客户端处理。`/api/tracks` 和 `/api/tracks/days` 沿用共享数据，没有账号隔离。
 - `/api/stats` 分别报告监控和 COS 错误；COS 列表缓存 10 分钟。清理重新列桶，记录成功和失败 key。
 - `/api/version` 缓存 10 分钟；刷新失败可返回已有缓存，没有旧缓存则报错。
 

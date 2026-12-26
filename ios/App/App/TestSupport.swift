@@ -110,23 +110,6 @@ enum TestFixture {
                                      ["name": "新疆大盘鸡", "parentcategories": "新疆维吾尔自治区"],
                                      ["name": "苏式面点", "parentcategories": "江苏省"]]])
         }
-        if url.path == "/api/tracks/days" {
-            let f = DateFormatter()
-            f.dateFormat = "yyyy-MM-dd"
-            return (200, ["days": [["day": f.string(from: Date()), "points": 160]]])
-        }
-        if url.path == "/api/tracks" && method == "GET" {
-            // 确定性的上海漫步路径：冒烟截图能看到完整折线（并真实走过 GCJ-02 纠偏渲染）
-            var pts: [[String: Any]] = []
-            for i in 0..<160 {
-                let t = Double(i) * 0.09
-                pts.append(["lat": 31.2304 + 0.0035 * sin(t),
-                            "lng": 121.4737 + 0.0045 * (cos(t) * 0.8 + 0.2),
-                            "acc": 8.0,
-                            "ts": 1_799_000_000.0 + Double(i) * 30_000])
-            }
-            return (200, ["points": pts])
-        }
         // multipart 上传不做 JSON 解析，直接返回固定路径
         if url.path == "/api/upload", method == "POST" { return (200, ["path": "myfood/smoke-test.jpg", "metadata": [:]]) }
         if url.path == "/api/foods", method == "GET" {
@@ -134,13 +117,7 @@ enum TestFixture {
             let page = Int(query.first { $0.name == "page" }!.value!)!
             let limit = min(50, Int(query.first { $0.name == "limit" }!.value!)!)
             let search = query.first { $0.name == "search" }?.value ?? ""
-            let matches = foods.filter { search.isEmpty || ($0["name"] as! String).contains(search) }
-                .sorted { a, b in // 镜像服务端：最后修改日期倒序，id 兜底
-                    let ma = (a["modify_at"] as? [String])?.last ?? ""
-                    let mb = (b["modify_at"] as? [String])?.last ?? ""
-                    if ma != mb { return ma > mb }
-                    return (a["id"] as? Int ?? 0) > (b["id"] as? Int ?? 0)
-                }
+            let matches = OfflineStore.searchRecords(search, in: foods)
             return (200, ["items": Array(matches.dropFirst((page - 1) * limit).prefix(limit)), "total": matches.count])
         }
         var body: [String: Any] = [:]
@@ -230,26 +207,6 @@ enum CoreRegression {
         let removedComment = try draft.applying("")
         report(draft.editingIndex == 0 && removedComment == ["B"], "删除后面的评论保留编辑，空文本删除当前评论")
 
-        var fail = true
-        var sent: [Int] = []
-        var calls = 0
-        let queue = TrackUploadQueue { points in
-            calls += 1
-            await Task.yield()
-            if fail { throw URLError(.notConnectedToInternet) }
-            sent += points.map { $0["id"] as! Int }
-        }
-        queue.append(["id": 1])
-        do { try await queue.flush(); report(false, "断网上传必须失败") } catch { report(true, "断网上传报告失败") }
-        report(queue.pending.count == 1, "断网保留全部待上传点")
-        fail = false
-        queue.append(["id": 2])
-        async let first: Void = queue.flush()
-        async let second: Void = queue.flush()
-        try await first
-        try await second
-        report(sent == [1, 2] && queue.pending.isEmpty && calls == 2, "并发flush只发送一次、恢复后保序排空")
-
         let original: [[String: Any]] = [["id": 1, "category_rank": ["c": 1]], ["id": 2, "category_rank": ["c": 2]]]
         let swapped = Array(original.reversed())
         let changes = RankOrder.changes(swapped, current: original, category: "c")
@@ -317,11 +274,6 @@ enum CoreRegression {
         report(!isNetworkError(URLError(.cancelled)), "取消请求不触发离线回退")
         report(isNetworkError(URLError(.notConnectedToInternet)), "断网错误归类为可离线")
         report(!isNetworkError(APIError(message: "服务器配置无效")), "业务错误不视为可离线")
-        // 轨迹纠偏：eviltransform 已知向量（上海）+ 境外直通
-        let shanghai = GCJConverter.wgs84ToGcj02(lat: 31.1774276, lng: 121.5272106)
-        report(abs(shanghai.lat - 31.17530398364597) < 1e-4 && abs(shanghai.lng - 121.5315426) < 1e-4, "WGS84→GCJ02 符合 eviltransform 已知向量")
-        let oversea = GCJConverter.wgs84ToGcj02(lat: 35.68, lng: 139.76) // 东京：境外直通不纠偏
-        report(oversea.lat == 35.68 && oversea.lng == 139.76, "境外坐标不纠偏")
         let older = ["id": 7, "name": "旧记录", "modify_at": ["2026-11-01"]] as [String: Any]
         let newer = ["id": 9, "name": "新记录", "modify_at": ["2026-11-03"]] as [String: Any]
         let localNew = ["id": -1, "name": "离线新档", "companions": "老婆、老张", "modify_at": [OfflineStore.todayString()]] as [String: Any]
@@ -329,6 +281,12 @@ enum CoreRegression {
         report(OfflineStore.cachedRecords().map { $0["id"] as! Int } == [-1, 9, 7], "缓存排序：本地新档置顶再按修改日期倒序")
         report(OfflineStore.searchRecords("离线").map { $0["id"] as! Int } == [-1], "本地搜索命中名称")
         report(OfflineStore.searchRecords("老张").map { $0["id"] as! Int } == [-1], "本地搜索命中同伴")
+        report(OfflineStore.searchRecords("  老张　 新档  离线 ").map { $0["id"] as! Int } == [-1], "本地多词搜索跨字段且不限顺序")
+        report(OfflineStore.searchRecords("老张 旧记录").map { $0["id"] as! Int } == [-1, 7], "保留只命中一个词的记录")
+        report(OfflineStore.searchRecords("旧 记录 老张 老张").map { $0["id"] as! Int } == [7, -1, 9], "多词命中优先，重复词不加分")
+        let firstPage = OfflineStore.searchRecords("旧 记录 老张", in: [localNew, older], through: older)
+        report(firstPage.map { $0["id"] as! Int } == [7], "低分待同步记录不抢在全匹配结果前面")
+        report(OfflineStore.searchRecords(" 　").count == 3, "纯空格显示全部记录")
         report(OfflineStore.record(id: 7)?["name"] as? String == "旧记录", "按 id 读缓存")
         OfflineStore.removeRecord(id: 7)
         report(OfflineStore.record(id: 7) == nil, "删除缓存记录")
@@ -368,7 +326,12 @@ enum CoreRegression {
         OfflineStore.enqueue(.create(record: [:], clientKey: "cancel", localId: -3, localImage: pathToCancel))
         OfflineStore.cancelPendingCreate(clientKey: "cancel")
         report(OfflineStore.localImageData(pathToCancel) == nil, "撤销建档清理待传原图")
-        report(OfflineStore.matches(["ingredients": ["牛奶", ["name": "可可"]]], query: "牛奶"), "缓存兼容旧原料格式")
+        let ingredients: [[String: Any]] = [
+            ["id": 1, "ingredients": ["牛奶", ["name": "Cocoa"]]],
+            ["id": 2, "name": "牛奶", "ingredients": ["牛奶"]],
+        ]
+        report(OfflineStore.searchRecords("牛奶 COCOA", in: ingredients).map { $0["id"] as! Int } == [1, 2],
+               "两种格式原料跨词匹配，忽略大小写，同一个词跨字段不加分")
         OfflineStore.wipeAll()
         // AppConfig 断网兜底：先联网一次落盘缓存，再断网应命中缓存；无缓存必须失败
         AppConfig.shared = nil
@@ -383,13 +346,17 @@ enum CoreRegression {
         do { _ = try await AppConfig.load(); report(false, "无缓存断网必须失败") }
         catch { report(isNetworkError(error), "无缓存断网报网络错误") }
 
-        // 轨迹待传点持久化：append 落盘，新实例可恢复
-        OfflineStore.wipeAll()
-        let trackQueue = TrackUploadQueue(persistent: true)
-        trackQueue.append(["lat": 1.0, "lng": 2.0, "ts": 3.0])
-        OfflineStore.flushIO() // 待传点写盘是后台 write-behind，新实例读取前先落完
-        let revived = TrackUploadQueue(persistent: true)
-        report(revived.pending.count == 1 && (revived.pending[0]["lat"] as? Double) == 1.0, "轨迹待传点落盘可恢复")
+        // 升级后只补交旧版留下的点，未确认的批次继续保留。
+        let legacyFile = "track-pending.json"
+        OfflineStore.saveJSONSync(["points": [["lat": 1, "lng": 2, "ts": 3]]], name: legacyFile)
+        FixtureProtocol.handler = { _ in (200, ["inserted": 0]) }
+        await SyncEngine.finishLegacyUpload()
+        let remaining = OfflineStore.loadJSON(name: legacyFile) as? [String: Any]
+        report((remaining?["points"] as? [Any])?.count == 1, "未确认旧数据保留")
+        FixtureProtocol.handler = { _ in (200, ["inserted": 1]) }
+        await SyncEngine.finishLegacyUpload()
+        let completed = OfflineStore.loadJSON(name: legacyFile) as? [String: Any]
+        report((completed?["points"] as? [Any])?.isEmpty == true, "确认后清空旧版待传点")
 
         report(API.imageUrl("myfood/photo.jpg")?.absoluteString == BASE_URL + "/myfood/photo.jpg"
                && API.imageUrl("/myfood/photo.jpg") == API.imageUrl("myfood/photo.jpg"), "图片相对路径统一解析")

@@ -1,7 +1,7 @@
 import UIKit
 
 // runner 截图并回写 ack，页面就绪与截图确认均有超时断言。
-// 通过 AppModel 的真实导航打开 13 个页面，等待其模型就绪。
+// 通过 AppModel 的真实导航打开 10 个页面，等待其模型就绪。
 enum SmokeTour {
     #if DEBUG
     static let enabled = ProcessInfo.processInfo.arguments.contains("-autoSmoke")
@@ -70,30 +70,15 @@ enum SmokeTour {
         app.foodMap.rankCategory = nil
         app.foodMap.selectedProvince = nil
 
-        // 08 轨迹（今天）/ 09 每日记录（二级）/ 10 某天轨迹（三级）
-        app.tab = .tracks
-        try await waitUntil("今日轨迹") { app.tracks.loaded }
-        try await shot("08-tracks")
-        let today = OfflineStore.todayString()
-        app.daysPath = [.days]
-        try await waitUntil("每日记录") { app.days.loaded }
-        try await shot("09-track-days")
-        let dayToOpen = (app.days.days.first?["day"] as? String) ?? today
-        app.dayVM.loaded = false
-        app.daysPath.append(.day(dayToOpen))
-        try await waitUntil("某天轨迹") { app.dayVM.loaded }
-        try await shot("10-track-day")
-        app.daysPath = []
-
-        // 11 设置
+        // 08 设置
         app.tab = .settings
-        try await shot("11-settings")
+        try await shot("08-settings")
 
-        // 12 时令蔬菜（设置二级页，静态数据无模型状态，等 push 转场完成再截）
+        // 09 时令蔬菜（设置二级页，静态数据无模型状态，等 push 转场完成再截）
         app.tab = .settings
         app.settingsPath = ["seasonal"]
         try await Task.sleep(for: .milliseconds(400))
-        try await shot("12-seasonal")
+        try await shot("09-seasonal")
         app.settingsPath = []
     }
 

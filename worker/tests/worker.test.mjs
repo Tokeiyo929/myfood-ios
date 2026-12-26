@@ -293,6 +293,30 @@ test('foods filters search strings/objects, region and today; pagination keeps t
   assert.equal((await call('/api/foods?search=老张')).body.total, 1);
 });
 
+test('food search ranks distinct keyword hits across fields and ingredients before pagination', async () => {
+  await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] });
+  const first = await create({ name: '抹茶泡芙', brand_name: 'ABC' });
+  const second = await create({ name: '抹茶蛋糕', brand_name: 'ABC', client_key: 'cake', categories: [] });
+  const third = await create({ name: '泡芙', brand_name: 'ABC', client_key: 'plain', ingredients: ['泡芙'] });
+  await create({ name: '面包', brand_name: '其他', client_key: 'bread', ingredients: [] });
+  const find = async (query, extra = '') => {
+    const result = await call('/api/foods?search=' + encodeURIComponent(query) + extra);
+    assert.equal(result.status, 200);
+    return [result.body.total, result.body.items.map(row => row.id)];
+  };
+  assert.deepEqual(await find('  泡芙   抹茶　abc  '), [3, [first, third, second]]);
+  assert.deepEqual(await find('泡芙 抹茶 抹茶'), [3, [first, third, second]]);
+  assert.deepEqual(await find('鸡蛋 奶油 抹茶', '&limit=1&page=2'), [2, [first]]);
+  assert.deepEqual(await find('抹茶 ABC', '&limit=1'), [3, [second]]);
+  assert.deepEqual(await find('抹茶 ABC', '&limit=1&page=3'), [3, [third]]);
+  assert.deepEqual(await find('抹茶 ABC', '&limit=1&page=4'), [3, []]);
+  assert.deepEqual(await find('抹茶 ABC', '&category=法国&today=1'), [2, [first, third]]);
+  assert.deepEqual(await find('泡芙 蛋糕'), [3, [third, second, first]]);
+  assert.deepEqual(await find('鸡蛋 泡芙 抹茶'), [3, [first, second, third]]);
+  assert.deepEqual(await find('芒果 草莓'), [0, []]);
+  assert.equal((await find(' 　'))[0], 4);
+});
+
 test('categories and ingredients upsert, search and pagination', async () => {
   assert.equal((await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] })).body.processed, 1);
   await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '意大利' }] });

@@ -32,7 +32,7 @@ struct HistoryView: View {
             .onChange(of: vm.needsRefresh) { _, needed in
                 if needed && !AutoTest.enabled && app.historyPath.isEmpty && app.tab == .history { vm.onAppear() }
             }
-            .photosPicker(isPresented: $vm.showingPhotoPicker, selection: $vm.pickedItem, matching: .images)
+            .photosPicker(isPresented: $vm.showingPhotoPicker, selection: $vm.pickedItem, matching: .images, preferredItemEncoding: .current)
             .onChange(of: vm.pickedItem) { _, item in vm.handlePickedItem(item) }
             .fullScreenCover(isPresented: $vm.showingCamera) {
                 CameraPicker { image in vm.quickAdd(image: image) }
@@ -45,7 +45,7 @@ struct HistoryView: View {
         @Bindable var vm = app.history
         return HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索名称、品牌、原料等", text: $vm.search)
+            TextField("搜名称、品牌、原料，空格分词", text: $vm.search)
                 .font(.system(size: 15))
                 .submitLabel(.search)
                 .onSubmit {
@@ -67,7 +67,7 @@ struct HistoryView: View {
         ScrollView {
             LazyVStack(spacing: 10) {
                 if app.history.records.isEmpty && app.history.loadError == nil {
-                    Text(app.history.loading ? "加载中…" : (app.history.search.isEmpty ? "暂无记录，拍照或从相册添加" : "没有匹配的记录"))
+                    Text(app.history.loading ? "加载中…" : (app.history.searchQuery.isEmpty ? "暂无记录，拍照或从相册添加" : "没有匹配的记录"))
                         .font(.system(size: 15))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)

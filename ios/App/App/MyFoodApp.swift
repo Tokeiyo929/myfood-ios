@@ -1,7 +1,7 @@
 import SwiftUI
 
 // @main SwiftUI 生命周期（替代 AppDelegate/SceneDelegate/MainTabBarController）
-// tab 布局：0 地图 | 1 轨迹 | 2 历史(中心) | 3 设置
+// 地图 | 历史 | 设置
 @main
 @MainActor
 struct MyFoodApp: App {
@@ -25,18 +25,19 @@ struct MyFoodApp: App {
         #else
         Self.startSync()
         #endif
-        // 轨迹默认记录：启动即自动开始（测试模式跳过，避免首启弹窗干扰冒烟截图）
-        if !SmokeTour.enabled, !AutoTest.enabled {
-            TrackRecorder.shared.start()
-        }
     }
 
     // 离线同步：启动/恢复联网时先静默拉取远端存暂存（git fetch，失败静默），
     // 再排空队列自动补传——冲突记录的队列项跳过，留给手动同步解决冲突后推送
     static func startSync() {
         NetworkMonitor.shared.start()
-        NetworkMonitor.shared.onReconnect = { Task { await SyncEngine.automatic() } }
+        NetworkMonitor.shared.onReconnect = { syncWhenOnline() }
+        syncWhenOnline()
+    }
+
+    private static func syncWhenOnline() {
         Task { await SyncEngine.automatic() }
+        Task { await SyncEngine.finishLegacyUpload() }
     }
 
     var body: some Scene {
@@ -60,9 +61,6 @@ struct RootView: View {
             NavigationStack { FoodMapView() }
                 .tabItem { Label("地图", systemImage: "map") }
                 .tag(AppTab.map)
-            TrackRootView()
-                .tabItem { Label("轨迹", systemImage: "calendar") }
-                .tag(AppTab.tracks)
             HistoryView()
                 .tabItem { Label("历史", systemImage: "clock") }
                 .tag(AppTab.history)
@@ -80,7 +78,7 @@ struct RootView: View {
 }
 
 enum AppTab: Hashable {
-    case map, tracks, history, settings
+    case map, history, settings
 }
 
 // 全局状态容器：页面 ViewModel 挂这里，冒烟巡访据此驱动与断言（替代原 UIViewController 层级遍历）
@@ -97,13 +95,9 @@ final class AppModel {
             }
         }
     }
-    var daysPath: [TrackDestination] = [] // 轨迹 tab 导航栈（每日记录/某天）
     var settingsPath: [String] = [] // 设置 tab 导航栈（时令蔬菜等二级页）
 
     let history = HistoryViewModel()
     private(set) var detail = DetailViewModel()
     let foodMap = FoodMapViewModel()
-    let tracks = TrackViewModel()
-    let dayVM = TrackViewModel()
-    let days = TrackDaysViewModel()
 }

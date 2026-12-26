@@ -62,7 +62,7 @@ struct DetailView: View {
                 .disabled(!vm.loaded || vm.saving)
             }
         }
-        .photosPicker(isPresented: $vm.showingPhotoPicker, selection: $vm.pickedItem, matching: .images)
+        .photosPicker(isPresented: $vm.showingPhotoPicker, selection: $vm.pickedItem, matching: .images, preferredItemEncoding: .current)
         .onChange(of: vm.pickedItem) { _, item in vm.handlePickedItem(item) }
         .fullScreenCover(isPresented: $vm.showingCamera) {
             CameraPicker { image in

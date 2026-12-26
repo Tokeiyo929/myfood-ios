@@ -6,8 +6,16 @@ import PhotosUI
 final class HistoryViewModel {
     var records: [DecoratedRecord] = []
     var search = "" {
-        didSet { if search != oldValue { scheduleSearch() } }
+        didSet {
+            // 保留输入框里的空格，等用户输入下一个词再刷新。
+            let query = search.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if query != searchQuery {
+                searchQuery = query
+                scheduleSearch()
+            }
+        }
     }
+    private(set) var searchQuery = ""
     private var waitingForSearch = false
     private var displayedQuery: String?
     var loadError: String?
@@ -35,7 +43,7 @@ final class HistoryViewModel {
         hasMore = false
         records.removeAll()
         searchTask = Task {
-            if !search.isEmpty { try? await Task.sleep(for: .milliseconds(350)) }
+            if !searchQuery.isEmpty { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled else { return }
             waitingForSearch = false
             await fetch(reset: true)
@@ -59,7 +67,7 @@ final class HistoryViewModel {
         if reset {
             searchTask?.cancel()
             waitingForSearch = false
-        } else if loading || !hasMore || displayedQuery != search { return }
+        } else if loading || !hasMore || displayedQuery != searchQuery { return }
         await fetch(reset: reset)
     }
 
@@ -68,7 +76,7 @@ final class HistoryViewModel {
         loadError = nil
         generation += 1
         let requestGeneration = generation
-        let query = search
+        let query = searchQuery
         loading = true
         let reqPage = reset ? 1 : page + 1
         defer {
@@ -84,13 +92,20 @@ final class HistoryViewModel {
             let items = r["items"] as! [[String: Any]]
             let total = r["total"] as! Int
             let visible = OfflineStore.mergeRecords(items)
-            let q = query.trimmingCharacters(in: .whitespaces).lowercased()
             let pending = OfflineStore.pendingMutations()
             let localIDs = Set(pending.filter { $0.kind != "delete" }.compactMap { $0.localId ?? $0.serverId })
-            let locals = reset ? localIDs.compactMap { OfflineStore.record(id: $0) }
-                .filter { OfflineStore.matches($0, query: q) }.sorted(by: OfflineStore.sortRecords) : []
+            let more = !items.isEmpty && reqPage * limit < total
             let pageItems = visible.filter { !localIDs.contains($0["id"] as? Int ?? 0) }
-            apply(items: locals + pageItems, reset: reset, reqPage: reqPage, more: !items.isEmpty && reqPage * limit < total)
+            let locals = localIDs.compactMap { OfflineStore.record(id: $0) }
+            let results: [[String: Any]]
+            if !locals.isEmpty && query.contains(" ") {
+                // 每页按相同排序合并待同步记录，apply 会跳过前面已展示的 id。
+                results = OfflineStore.searchRecords(query, in: locals + pageItems, through: more ? items.last : nil)
+            } else {
+                let pinned = reset ? OfflineStore.searchRecords(query, in: locals) : []
+                results = pinned + pageItems
+            }
+            apply(items: results, reset: reset, reqPage: reqPage, more: more)
             loaded = true
         } catch {
             guard requestGeneration == generation, !Task.isCancelled else { return }
@@ -116,7 +131,7 @@ final class HistoryViewModel {
             return RecordDecorator.decorate(item)
         }
         if reset { records = fresh } else { records.append(contentsOf: fresh) }
-        displayedQuery = search
+        displayedQuery = searchQuery
         page = reqPage
         hasMore = more
     }
@@ -129,12 +144,12 @@ final class HistoryViewModel {
         Task {
             if let data = try? await item.loadTransferable(type: Data.self),
                let image = UIImage(data: data) {
-                quickAdd(image: image)
+                quickAdd(image: image, location: LocationOnce.embedded(in: data))
             } else { toast = "照片读取失败，请重新选择" }
         }
     }
 
-    func quickAdd(image: UIImage) {
+    func quickAdd(image: UIImage, location: LocationOnce.Result? = nil) {
         guard !adding else { return }
         adding = true
         toast = "上传中…"
@@ -146,8 +161,7 @@ final class HistoryViewModel {
                 guard let jpeg = image.squareResized(maxDimension: CGFloat(config.imageMaxDimension))
                     .jpegData(compressionQuality: config.imageQuality) else { throw APIError(message: "图片编码失败") }
                 async let uploadTask = API.uploadImage(jpegData: jpeg)
-                async let locTask = LocationOnce.fetch()
-                let loc = await locTask
+                let loc = await LocationOnce.fetch(preferred: location)
                 var meta: [String: Any] = ["taken_at": nowTakenAt()]
                 if let loc {
                     meta["latitude"] = loc.lat
@@ -216,7 +230,7 @@ final class HistoryViewModel {
     }
 
     private func reloadFromCache() {
-        let cached = OfflineStore.searchRecords(search)
+        let cached = OfflineStore.searchRecords(searchQuery)
         let limit = AppConfig.shared?.pageSize ?? 10
         generation += 1
         searchTask?.cancel()

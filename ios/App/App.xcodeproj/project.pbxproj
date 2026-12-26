@@ -22,16 +22,13 @@
 		AA00004800000000000000AAB /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00004800000000000000AAA /* SettingsViewModel.swift */; };
 		AA00003100000000000000AAB /* SelectableTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00003100000000000000AAA /* SelectableTextView.swift */; };
 		AA00002500000000000000AAB /* FoodMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002500000000000000AAA /* FoodMapView.swift */; };
-		AA00002600000000000000AAB /* TrackViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002600000000000000AAA /* TrackViews.swift */; };
 		AA00002700000000000000AAB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002700000000000000AAA /* SettingsView.swift */; };
 		AA00002900000000000000AAB /* SyncLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00002900000000000000AAA /* SyncLog.swift */; };
 		AA00003000000000000000AAB /* SyncDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00003000000000000000AAA /* SyncDiff.swift */; };
 		AA00001400000000000000AAB /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001400000000000000AAA /* TestSupport.swift */; };
 		AA00001300000000000000AAB /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001300000000000000AAA /* AppState.swift */; };
 		AA00001500000000000000AAB /* OfflineStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001500000000000000AAA /* OfflineStore.swift */; };
-		AA00001700000000000000AAB /* GCJConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001700000000000000AAA /* GCJConverter.swift */; };
 		AA00000100000000000000AAB /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000100000000000000AAA /* API.swift */; };
-		AA00000200000000000000AAB /* TrackRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000200000000000000AAA /* TrackRecorder.swift */; };
 		AA00000B00000000000000AAB /* VoiceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000B00000000000000AAA /* VoiceManager.swift */; };
 		AA00001100000000000000AAB /* SmokeTour.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001100000000000000AAA /* SmokeTour.swift */; };
 		AA00001200000000000000AAB /* AutoTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00001200000000000000AAA /* AutoTest.swift */; };
@@ -59,16 +56,13 @@
 		AA00004800000000000000AAA /* SettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewModel.swift; sourceTree = "<group>"; };
 		AA00003100000000000000AAA /* SelectableTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectableTextView.swift; sourceTree = "<group>"; };
 		AA00002500000000000000AAA /* FoodMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodMapView.swift; sourceTree = "<group>"; };
-		AA00002600000000000000AAA /* TrackViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackViews.swift; sourceTree = "<group>"; };
 		AA00002700000000000000AAA /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AA00002900000000000000AAA /* SyncLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncLog.swift; sourceTree = "<group>"; };
 		AA00003000000000000000AAA /* SyncDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDiff.swift; sourceTree = "<group>"; };
 		AA00001400000000000000AAA /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		AA00001300000000000000AAA /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		AA00001500000000000000AAA /* OfflineStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineStore.swift; sourceTree = "<group>"; };
-		AA00001700000000000000AAA /* GCJConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GCJConverter.swift; sourceTree = "<group>"; };
 		AA00000100000000000000AAA /* API.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = API.swift; sourceTree = "<group>"; };
-		AA00000200000000000000AAA /* TrackRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackRecorder.swift; sourceTree = "<group>"; };
 		AA00000B00000000000000AAA /* VoiceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceManager.swift; sourceTree = "<group>"; };
 		AA00001100000000000000AAA /* SmokeTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTour.swift; sourceTree = "<group>"; };
 		AA00001200000000000000AAA /* AutoTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTest.swift; sourceTree = "<group>"; };
@@ -116,7 +110,6 @@
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
 				504EC3131FED79650016851F /* Info.plist */,
 				AA00000100000000000000AAA /* API.swift */,
-				AA00000200000000000000AAA /* TrackRecorder.swift */,
 				AA00000B00000000000000AAA /* VoiceManager.swift */,
 			AA00001100000000000000AAA /* SmokeTour.swift */,
 				AA00001200000000000000AAA /* AutoTest.swift */,
@@ -137,13 +130,11 @@
 				AA00004800000000000000AAA /* SettingsViewModel.swift */,
 				AA00003100000000000000AAA /* SelectableTextView.swift */,
 				AA00002500000000000000AAA /* FoodMapView.swift */,
-				AA00002600000000000000AAA /* TrackViews.swift */,
 				AA00002700000000000000AAA /* SettingsView.swift */,
 				AA00003200000000000000AAA /* SeasonalView.swift */,
 				AA00002900000000000000AAA /* SyncLog.swift */,
 				AA00003000000000000000AAA /* SyncDiff.swift */,
 				AA00001500000000000000AAA /* OfflineStore.swift */,
-				AA00001700000000000000AAA /* GCJConverter.swift */,
 				AA00000F00000000000000AAA /* china.geojson.json */,
 				AA00001000000000000000AAA /* europe.geojson.json */,
 				AA00003300000000000000AAA /* seasonal-crops.json */,
@@ -226,7 +217,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA00000100000000000000AAB /* API.swift in Sources */,
-				AA00000200000000000000AAB /* TrackRecorder.swift in Sources */,
 				AA00000B00000000000000AAB /* VoiceManager.swift in Sources */,
 			AA00001100000000000000AAB /* SmokeTour.swift in Sources */,
 			AA00001200000000000000AAB /* AutoTest.swift in Sources */,
@@ -248,12 +238,10 @@
 				AA00004800000000000000AAB /* SettingsViewModel.swift in Sources */,
 				AA00003100000000000000AAB /* SelectableTextView.swift in Sources */,
 				AA00002500000000000000AAB /* FoodMapView.swift in Sources */,
-				AA00002600000000000000AAB /* TrackViews.swift in Sources */,
 				AA00002700000000000000AAB /* SettingsView.swift in Sources */,
 				AA00003200000000000000AAB /* SeasonalView.swift in Sources */,
 				AA00002900000000000000AAB /* SyncLog.swift in Sources */,
 				AA00003000000000000000AAB /* SyncDiff.swift in Sources */,
-				AA00001700000000000000AAB /* GCJConverter.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

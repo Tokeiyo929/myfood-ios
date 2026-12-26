@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 
 enum AutoTest {
     #if DEBUG
@@ -29,11 +30,6 @@ enum AutoTest {
                 check(DetailViewModel.parseWorth(false) == "no", "worth Bool")
                 check(DetailViewModel.parseWorth(NSNull()) == "", "worth null")
                 checkMapGeometry(check)
-                // 轨迹纠偏（eviltransform 已知向量）+ 境外直通
-                let shanghai = GCJConverter.wgs84ToGcj02(lat: 31.1774276, lng: 121.5272106)
-                check(abs(shanghai.lat - 31.17530398364597) < 1e-4 && abs(shanghai.lng - 121.5315426) < 1e-4, "WGS84→GCJ02 符合 eviltransform 已知向量")
-                let oversea = GCJConverter.wgs84ToGcj02(lat: 35.68, lng: 139.76)
-                check(oversea.lat == 35.68 && oversea.lng == 139.76, "境外坐标不纠偏")
             } catch { check(false, "自测异常：\(error)") }
             lines.append(failures == 0 ? "RESULT: ALL PASS" : "RESULT: FAIL")
             do {
@@ -96,7 +92,7 @@ enum AutoTest {
         Task { await app.history.loadRecords(reset: true) }
         try await waitUntil { oldRequestStarted }
         mark("慢请求已开始")
-        app.history.search = "测试记录 80"
+        app.history.search = "80"
         var lastState = ""
         try await waitUntil {
             let state = "loaded=\(app.history.loaded) count=\(app.history.recordIDs.count) loading=\(app.history.loading) search=\(app.history.search)"
@@ -112,7 +108,13 @@ enum AutoTest {
         try await waitUntil { submitted.loaded && !submitted.loading }
         try await Task.sleep(for: .milliseconds(550))
         let searches = TestFixture.requests.dropFirst(start).filter { $0.url?.path == "/api/foods" }
-        check(searches.count == 1 && submitted.recordIDs == [79], "回车取消待执行的搜索，只发一次请求")
+        check(searches.count == 1 && submitted.recordIDs.starts(with: [79, 80]), "回车只发一次请求，全匹配排在部分匹配前")
+        submitted.search += " 　"
+        check(!submitted.loading && submitted.recordIDs.starts(with: [79, 80]), "输入分隔空格保留当前结果")
+        submitted.search = "鸡蛋　 记录  78"
+        submitted.submitSearch()
+        try await waitUntil { !submitted.loading }
+        check(submitted.recordIDs.starts(with: [78, 75]), "跨原料与名称命中三个词的记录排在命中两个词的记录前")
         submitted.search = ""
         try await waitUntil { !submitted.loading }
         check(submitted.recordIDs.count == 10 && submitted.page == 1, "清空搜索恢复第一页")
@@ -284,17 +286,11 @@ enum AutoTest {
         check(geometry.panOffset.width < 300 && geometry.panOffset.height < 500, "拖动地图不能完全拖离可见区域")
         geometry.resetViewport()
         check(geometry.zoom == 1 && geometry.panOffset == .zero && geometry.panBase == .zero, "地图复位清空手势基准")
-        let merged = TrackViewModel.merge([["ts": "2"]], pending: [["ts": 2.0], ["ts": 1.0]])
-        check(merged.count == 2 && merged.first?["ts"] as? Double == 1, "待传轨迹与远端按时间去重排序")
-        let tracks = TrackViewModel()
-        await tracks.load(day: "2026-11-01")
-        FixtureProtocol.handler = { _ in (400, ["error": "日期不可用"]) }
-        await tracks.load(day: "2026-11-02")
-        check(tracks.coords.isEmpty && tracks.statusText == "日期不可用", "跨日请求失败不残留上次轨迹")
+        FixtureProtocol.handler = { _ in (400, ["error": "详情不可用"]) }
         let unavailable = DetailViewModel()
         unavailable.open(recordId: 80)
         await unavailable.loadAll()
-        check(!unavailable.loaded && unavailable.loadError == "日期不可用", "详情错误提供重试状态")
+        check(!unavailable.loaded && unavailable.loadError == "详情不可用", "详情错误提供重试状态")
         FixtureProtocol.handler = TestFixture.respond
         await unavailable.loadAll()
         check(unavailable.loaded && unavailable.loadError == nil, "详情重试可以恢复")
@@ -324,8 +320,25 @@ enum AutoTest {
                 return response
             }
             let history = HistoryViewModel()
-            history.quickAdd(image: image)
+            let raw = NSMutableData()
+            guard let source = image.cgImage,
+                  let destination = CGImageDestinationCreateWithData(raw, "public.jpeg" as CFString, 1, nil) else {
+                throw APIError(message: "无法创建定位测试图片")
+            }
+            let gps: [String: Any] = [
+                kCGImagePropertyGPSLatitude as String: 31.25, kCGImagePropertyGPSLatitudeRef as String: "S",
+                kCGImagePropertyGPSLongitude as String: 121.5, kCGImagePropertyGPSLongitudeRef as String: "E"
+            ]
+            let properties = [kCGImagePropertyGPSDictionary as String: gps]
+            CGImageDestinationAddImage(destination, source, properties as CFDictionary)
+            guard CGImageDestinationFinalize(destination), let photoLocation = LocationOnce.embedded(in: raw as Data) else {
+                throw APIError(message: "未读取相册原图的 GPS 信息")
+            }
+            history.quickAdd(image: image, location: photoLocation)
             try await waitUntil(timeout: 20) { history.smokeAddState != "running" }
+            let photoMeta = TestFixture.foods.last?["image_metadata"] as? [String: Any]
+            check(photoMeta?["latitude"] as? Double == -31.25 && photoMeta?["longitude"] as? Double == 121.5,
+                  "图片建档保留单张照片的坐标")
             let pending = OfflineStore.pendingMutations().first
             check(history.smokeAddState == "offline-saved"
                   && pending?.clientKey == (TestFixture.foods.last?["client_key"] as? String),

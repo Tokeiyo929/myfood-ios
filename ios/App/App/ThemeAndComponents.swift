@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreLocation
+import ImageIO
 
 // 全局主题（对齐小程序 #2f6b4f）
 enum Theme {
@@ -26,7 +27,22 @@ final class LocationOnce: NSObject, @preconcurrency CLLocationManagerDelegate {
     private var cont: CheckedContinuation<Result?, Never>?
     private var requested = false
 
-    static func fetch() async -> Result? {
+    // 裁剪、压缩会丢弃 EXIF，先从相册原图读取 GPS。没有有效坐标时再单次定位。
+    static func embedded(in data: Data) -> Result? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let gps = properties[kCGImagePropertyGPSDictionary as String] as? [String: Any],
+              let lat = gps[kCGImagePropertyGPSLatitude as String] as? Double,
+              let lng = gps[kCGImagePropertyGPSLongitude as String] as? Double,
+              let ns = gps[kCGImagePropertyGPSLatitudeRef as String] as? String,
+              let ew = gps[kCGImagePropertyGPSLongitudeRef as String] as? String,
+              ["N", "S"].contains(ns), ["E", "W"].contains(ew),
+              abs(lat) <= 90, abs(lng) <= 180 else { return nil }
+        return Result(lat: ns == "S" ? -abs(lat) : abs(lat), lng: ew == "W" ? -abs(lng) : abs(lng))
+    }
+
+    static func fetch(preferred: Result? = nil) async -> Result? {
+        if let preferred { return preferred }
         guard CLLocationManager.locationServicesEnabled() else { return nil }
         let locator = LocationOnce()
         return await withTaskCancellationHandler(operation: {

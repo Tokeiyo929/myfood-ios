@@ -4,8 +4,8 @@ import Network
 import Observation
 
 // ============ 离线能力中枢 ============
-// 磁盘缓存（配置/记录/类别/轨迹/图片）+ 离线写操作队列 + 联网自动同步。
-// 目标：断网时浏览、搜索、建档、编辑、删除、换图、排名、轨迹查看照常可用；
+// 磁盘缓存（配置/记录/类别/图片）+ 离线写操作队列 + 联网自动同步。
+// 目标：断网时浏览、搜索、建档、编辑、删除、换图、排名照常可用；
 // 写操作先乐观落本地，恢复联网后由 SyncEngine 按序重放（create 用 client_key 幂等）。
 // 所有落盘 JSON 走 JSONSerialization；记录键为主键 id，本地离线新建用负数 id。
 
@@ -248,21 +248,34 @@ enum OfflineStore {
         return sorted ? values.sorted(by: sortRecords) : values
     }
 
-    // 本地搜索镜像服务端 ILIKE 字段：名称 / 品牌 / 原产地 / 制造商 / 同伴 / 原料名
-    static func searchRecords(_ query: String) -> [[String: Any]] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return cachedRecords(sorted: false).filter { matches($0, query: q) }.sorted(by: sortRecords)
-    }
-
-    static func matches(_ r: [String: Any], query q: String) -> Bool {
-        if q.isEmpty { return true }
-        for key in ["name", "brand_name", "origin_country", "manufacturer", "companions"] {
-            if (r[key] as? String)?.lowercased().contains(q) == true { return true }
+    // 每个词最多计一次。命中词数相同时沿用日期、id 排序。
+    static func searchRecords(_ query: String, in candidates: [[String: Any]]? = nil,
+                              through pageEnd: [String: Any]? = nil) -> [[String: Any]] {
+        let records = candidates ?? cachedRecords(sorted: false)
+        let terms = Set(query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init))
+        if terms.isEmpty { return records.sorted(by: sortRecords) }
+        let keys = ["name", "brand_name", "origin_country", "manufacturer", "companions"]
+        func score(_ record: [String: Any]) -> Int {
+            var values = keys.compactMap { (record[$0] as? String)?.lowercased() }
+            for item in record["ingredients"] as? [Any] ?? [] {
+                let name = item as? String ?? (item as? [String: Any])?["name"] as? String
+                if let name { values.append(name.lowercased()) }
+            }
+            return terms.filter { term in values.contains { $0.contains(term) } }.count
         }
-        return (r["ingredients"] as? [Any] ?? []).contains { item in
-            let name = item as? String ?? (item as? [String: Any])?["name"] as? String
-            return name?.lowercased().contains(q) == true
+        // 远端还有下一页时，排在本页末项之后的本地记录留待后续页合并。
+        let cutoff = pageEnd.map(score) ?? 0
+        var matches: [(record: [String: Any], hits: Int)] = []
+        for record in records {
+            let hits = score(record)
+            guard hits > 0, hits >= cutoff else { continue }
+            if hits == cutoff, let pageEnd, sortRecords(pageEnd, record) { continue }
+            matches.append((record, hits))
         }
+        matches.sort { a, b in
+            a.hits == b.hits ? sortRecords(a.record, b.record) : a.hits > b.hits
+        }
+        return matches.map { $0.record }
     }
 
     static func todayString() -> String {
@@ -273,19 +286,6 @@ enum OfflineStore {
 
     static func isToday(_ record: [String: Any]) -> Bool {
         (record["modify_at"] as? [String])?.last == todayString()
-    }
-
-    // MARK: 轨迹缓存
-
-    static func saveTrackDays(_ days: [[String: Any]]) { saveJSON(["days": days], name: "track-days.json") }
-    static func cachedTrackDays() -> [[String: Any]] {
-        (loadJSON(name: "track-days.json") as? [String: Any])?["days"] as? [[String: Any]] ?? []
-    }
-    static func saveTrackPoints(_ points: [[String: Any]], day: String) {
-        saveJSON(["points": points], name: "track-\(day).json")
-    }
-    static func cachedTrackPoints(day: String) -> [[String: Any]] {
-        (loadJSON(name: "track-\(day).json") as? [String: Any])?["points"] as? [[String: Any]] ?? []
     }
 
     // MARK: 图片（远端磁盘缓存 + 离线待传原图）
@@ -468,6 +468,24 @@ enum SyncEngine {
     static var automaticTask: Task<Void, Never>?
     static var manualInProgress = false
     private(set) static var creatingID: Int?
+
+    // 旧版沙盒仅本应用可读。只补传升级前留下的待传文件，不采集新点。
+    private static var finishingLegacyUpload = false
+    static func finishLegacyUpload() async {
+        let name = "track-pending.json"
+        guard !finishingLegacyUpload,
+              let file = OfflineStore.loadJSON(name: name) as? [String: Any],
+              var points = file["points"] as? [[String: Any]], !points.isEmpty else { return }
+        finishingLegacyUpload = true
+        defer { finishingLegacyUpload = false }
+        while !points.isEmpty {
+            let batch = Array(points.prefix(10))
+            guard let reply = try? await API.request("/api/tracks", method: "POST", body: ["points": batch]),
+                  reply["inserted"] as? Int == batch.count else { return }
+            points.removeFirst(batch.count)
+            OfflineStore.saveJSONSync(["points": points], name: name)
+        }
+    }
 
     // 自动和手动同步互斥。没有新鲜远端数据时，不能凭旧快照决定覆盖谁。
     static func automatic() async {

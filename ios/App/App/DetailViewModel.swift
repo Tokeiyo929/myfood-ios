@@ -508,7 +508,7 @@ final class DetailViewModel {
         if camera { showingCamera = true } else { showingPhotoPicker = true }
     }
 
-    func receivePhoto(_ image: UIImage) {
+    func receivePhoto(_ image: UIImage, location: LocationOnce.Result? = nil) {
         guard let id = imageTarget, !saving else { return }
         imageTarget = nil
         if cameraMode == .ocr {
@@ -524,7 +524,7 @@ final class DetailViewModel {
                 guard let data = image.squareResized(maxDimension: CGFloat(config.imageMaxDimension))
                     .jpegData(compressionQuality: config.imageQuality) else { throw APIError(message: "图片编码失败") }
                 var meta: [String: Any] = ["taken_at": nowTakenAt()]
-                if let loc = await LocationOnce.fetch() {
+                if let loc = await LocationOnce.fetch(preferred: location) {
                     meta["latitude"] = loc.lat
                     meta["longitude"] = loc.lng
                 }
@@ -596,7 +596,7 @@ final class DetailViewModel {
             let data = try? await item.loadTransferable(type: Data.self)
             saving = false
             if let data, let image = UIImage(data: data) {
-                receivePhoto(image)
+                receivePhoto(image, location: LocationOnce.embedded(in: data))
             } else { toast = "照片读取失败，请重新选择" }
         }
     }

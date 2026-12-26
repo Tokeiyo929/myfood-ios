@@ -3,13 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>记录行动轨迹需要获取您的位置</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>后台持续记录轨迹需要始终允许定位</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>location</string>
-	</array>
+	<string>拍照建档或更换美食图片时，使用单次定位保存照片拍摄地点。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>拍照记录食物需要使用相机</string>
 	<key>NSPhotoLibraryUsageDescription</key>

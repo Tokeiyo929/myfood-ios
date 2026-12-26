@@ -138,60 +138,6 @@ struct CommentDraft {
     }
 }
 
-@MainActor
-final class TrackUploadQueue {
-    // pending 落盘（persistent=true 时）：断网积累的点进程退出也不丢，恢复后继续排空
-    private(set) var pending: [[String: Any]] = []
-    private var uploading: Task<Void, Error>?
-    private let send: ([[String: Any]]) async throws -> Void
-    private let persistent: Bool
-
-    init(send: @escaping ([[String: Any]]) async throws -> Void = API.postTrackPoints, persistent: Bool = false) {
-        self.send = send
-        self.persistent = persistent
-        if persistent {
-            pending = (OfflineStore.loadJSON(name: "track-pending.json") as? [String: Any])?["points"] as? [[String: Any]] ?? []
-        }
-    }
-
-    private func persist() {
-        guard persistent else { return }
-        OfflineStore.saveJSON(["points": pending], name: "track-pending.json")
-    }
-
-    func append(_ point: [String: Any]) {
-        pending.append(point)
-        persist()
-    }
-
-    func flush() async throws {
-        if let uploading { return try await uploading.value }
-        let task = Task { @MainActor in
-            while !self.pending.isEmpty {
-                let batch = Array(self.pending.prefix(10))
-                try await self.send(batch)
-                self.pending.removeFirst(batch.count)
-                self.persist()
-            }
-        }
-        uploading = task
-        defer { uploading = nil }
-        try await task.value
-    }
-
-    // 离线查看用：按天取未上传点（含今天内存里的）
-    func pendingPoints(day: String) -> [[String: Any]] {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return pending.filter { p in
-            guard let ts = p["ts"] as? Double else { return false }
-            return f.string(from: Date(timeIntervalSince1970: ts / 1000)) == day
-        }
-    }
-
-    func allPendingPoints() -> [[String: Any]] { pending }
-}
-
 enum RankOrder {
     static func changes(_ list: [[String: Any]], current: [[String: Any]], category: String) -> [(id: Int, rank: [String: Any])] {
         var byID: [Int: [String: Any]] = [:]
