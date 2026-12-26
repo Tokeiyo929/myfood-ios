@@ -8,10 +8,16 @@ on:
       - "tests/**"
       - ".github/workflows/build-ios.yml"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Xcode host
+        type: choice
+        options: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+        default: macos-latest
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write
