@@ -1,7 +1,7 @@
 import UIKit
 
 // runner 截图并回写 ack，页面就绪与截图确认均有超时断言。
-// 通过 AppModel 的真实导航打开 10 个页面，等待其模型就绪。
+// 通过 AppModel 的真实导航打开 12 个页面，等待其模型就绪。
 enum SmokeTour {
     #if DEBUG
     static let enabled = ProcessInfo.processInfo.arguments.contains("-autoSmoke")
@@ -74,12 +74,19 @@ enum SmokeTour {
         app.tab = .settings
         try await shot("08-settings")
 
-        // 09 时令蔬菜（设置二级页，静态数据无模型状态，等 push 转场完成再截）
-        app.tab = .settings
-        app.settingsPath = ["seasonal"]
-        try await Task.sleep(for: .milliseconds(400))
+        // 09 从底部时令页查看当月，再切换七月，打开水果详情。
+        app.tab = .seasonal
+        try await Task.sleep(for: .milliseconds(500))
         try await shot("09-seasonal")
-        app.settingsPath = []
+        app.season.choose(7)
+        app.season.scope = .new
+        try await Task.sleep(for: .milliseconds(400))
+        try await shot("10-seasonal-starts")
+        guard let fruit = app.season.results.first else { throw APIError(message: "未找到七月新上市水果") }
+        app.season.selected = fruit
+        try await Task.sleep(for: .milliseconds(700))
+        try await shot("11-fruit-detail")
+        app.season.selected = nil
     }
 
     @MainActor

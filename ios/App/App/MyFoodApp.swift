@@ -1,7 +1,7 @@
 import SwiftUI
 
 // @main SwiftUI 生命周期（替代 AppDelegate/SceneDelegate/MainTabBarController）
-// 地图 | 历史 | 设置
+// 地图 | 历史 | 时令 | 设置
 @main
 @MainActor
 struct MyFoodApp: App {
@@ -64,7 +64,10 @@ struct RootView: View {
             HistoryView()
                 .tabItem { Label("历史", systemImage: "clock") }
                 .tag(AppTab.history)
-            NavigationStack(path: $app.settingsPath) { SettingsView() }
+            NavigationStack { SeasonalView() }
+                .tabItem { Label("时令", systemImage: "leaf") }
+                .tag(AppTab.seasonal)
+            NavigationStack { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
@@ -78,7 +81,7 @@ struct RootView: View {
 }
 
 enum AppTab: Hashable {
-    case map, history, settings
+    case map, history, seasonal, settings
 }
 
 // 全局状态容器：页面 ViewModel 挂这里，冒烟巡访据此驱动与断言（替代原 UIViewController 层级遍历）
@@ -95,7 +98,7 @@ final class AppModel {
             }
         }
     }
-    var settingsPath: [String] = [] // 设置 tab 导航栈（时令蔬菜等二级页）
+    let season = FruitCalendar()
 
     let history = HistoryViewModel()
     private(set) var detail = DetailViewModel()

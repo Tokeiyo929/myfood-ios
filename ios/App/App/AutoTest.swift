@@ -30,6 +30,7 @@ enum AutoTest {
                 check(DetailViewModel.parseWorth(false) == "no", "worth Bool")
                 check(DetailViewModel.parseWorth(NSNull()) == "", "worth null")
                 checkMapGeometry(check)
+                checkFruitCalendar(check)
             } catch { check(false, "自测异常：\(error)") }
             lines.append(failures == 0 ? "RESULT: ALL PASS" : "RESULT: FAIL")
             do {
@@ -42,6 +43,27 @@ enum AutoTest {
     }
 
     #if DEBUG
+    @MainActor
+    private static func checkFruitCalendar(_ check: (Bool, String) -> Void) {
+        let calendar = FruitCalendar()
+        let fruits = calendar.fruits(for: .year)
+        check(fruits.count == 39 && Set(fruits.map(\.name)).count == 39, "全年水果数量与名称唯一")
+        check(calendar.month == Calendar(identifier: .gregorian).component(.month, from: Date()), "默认选择本月")
+        check(calendar.counts == [9, 9, 6, 6, 12, 13, 14, 9, 11, 13, 13, 13], "各月柱状图与上市数量一致")
+        calendar.choose(13)
+        check(calendar.month == 1 && !calendar.fruits(for: .new).contains { $0.name == "樱桃" }, "一月不重复计算跨年上市")
+        calendar.choose(0)
+        check(calendar.month == 12 && calendar.fruits(for: .ending).contains { $0.name == "柿子" }, "十二月末季筛选")
+        check(fruits.first { $0.name == "樱桃" }?.period == "5–7月、12–2月", "两段上市期与跨年月份")
+        check(fruits.first { $0.name == "蓝莓" }?.period == "11–7月", "长跨年上市期")
+        calendar.scope = .new
+        calendar.choose(7)
+        check(Set(calendar.results.map(\.name)) == ["哈密瓜", "龙眼", "李子"], "七月新上市水果")
+        calendar.searching = true
+        calendar.search = "  草莓 "
+        check(calendar.results.map(\.name) == ["红颜草莓"], "搜索全年水果不受月份和筛选限制")
+    }
+
     private static func checkMapGeometry(_ check: (Bool, String) -> Void) {
         let rings = [[CGPoint(x: 73, y: 53), CGPoint(x: 94, y: 18), CGPoint(x: 73, y: 18)],
                      [CGPoint(x: 114, y: 53), CGPoint(x: 135, y: 18), CGPoint(x: 114, y: 18)]]

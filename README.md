@@ -9,7 +9,7 @@
 
 ## iOS 客户端
 
-原生 SwiftUI 应用，最低 iOS 17。支持美食记录、拍照/相册建档、详情编辑（含选填的新鲜度：日清/短保/冻转鲜/长保，四选一）、评论和语音输入、Vision OCR 划选、中国/欧洲美食地图、类别排名、时令果蔬。API 地址统一在 `ios/App/App/API.swift`。
+原生 SwiftUI 应用，最低 iOS 17。支持美食记录、拍照/相册建档、详情编辑（含选填的新鲜度：日清/短保/冻转鲜/长保，四选一）、评论和语音输入、Vision OCR 划选、中国/欧洲美食地图、类别排名、时令水果。API 地址统一在 `ios/App/App/API.swift`。
 
 ## 开发与构建
 
@@ -20,7 +20,7 @@ cd ios/App
 xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 ```
 
-推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访 10 个页面并上传截图。全部通过才发布未签名 IPA 并清理旧版。登录有仓库读取权限的 GitHub 账号后，从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
+推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访 12 个页面并上传截图。全部通过才发布未签名 IPA 并清理旧版。登录有仓库读取权限的 GitHub 账号后，从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
 
 ## 测试
 
@@ -33,7 +33,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 bash tests/test_simulator_runner.sh
 ```
 
-Debug App 的 `-autoTest` 验证 API 编解码、配置、评论草稿、新鲜度单选/清空、离线重放和真实页面模型；`-autoSmoke` 打开历史、详情、OCR、快速建档、两张美食地图、省份面板、排名、设置和时令果蔬。runner 通过 marker/ack 握手截图。API 和远端图片共用可注入的 URLSession；fixture 未实现的请求直接失败，不访问正式服务。Release 不启用测试参数。首次授权、真实相机/语音、照片定位仍需设备验证。
+Debug App 的 `-autoTest` 验证 API 编解码、配置、评论草稿、新鲜度单选/清空、离线重放和真实页面模型；`-autoSmoke` 打开历史、详情、OCR、快速建档、两张美食地图、省份面板、排名、设置、时令水果、新上市筛选和水果详情。runner 通过 marker/ack 握手截图。API 和远端图片共用可注入的 URLSession；fixture 未实现的请求直接失败，不访问正式服务。Release 不启用测试参数。首次授权、真实相机/语音、照片定位仍需设备验证。
 
 `tests/backend_api_test.py` 为独立后端集成测试，会创建并删除临时记录，必须显式提供测试服务地址：
 
@@ -60,6 +60,12 @@ python3 tests/backend_api_test.py http://localhost:8787
 - 持续定位和轨迹浏览已迁至山河手帖（`travel-articles`）。这里不启动位置跟踪。升级后只补传旧版沙盒中尚未上传的点，每批经原接口确认后才移出队列。
 - 历史搜索用空格分隔关键词，命中任意词即可展示，先按命中的不同词数降序，再按原有时间顺序排列。
 
+## 时令水果
+
+底部「时令」默认显示当月。点选柱状图或左右箭头切换月份，查看当季、刚上市、快下市及全年水果。深绿表示首月，橙色表示末月，白点标出选中月份。搜索覆盖全年，点一行可查上市月历、挑选及存放建议。
+
+[水果数据](ios/App/App/seasonal-fruits.json) 随包分发。月份沿用原表中水果的集中上市期，单独编写的挑选和存放建议不属于市场统计。上市期按 12 个月循环，允许跨年、多段和全年上市。
+
 ## 交互和同步
 
 历史、详情、地图和设置各自的 ViewModel 负责请求和页面状态。拍照封装在 PhotoCapture，文字识别在 OCRPanelView，地图投影和命中测试在 FoodMapGeometry。详情每次入栈新建表单，横条换图绑定长按的记录。OCR 用「填入所选」提交一次，「完成」关闭面板。
@@ -68,6 +74,9 @@ python3 tests/backend_api_test.py http://localhost:8787
 
 以下是实现时核对的开源代码，没有引入额外运行时依赖。
 
+- Apple [Food Truck](https://github.com/apple/sample-food-truck/blob/3954a769e99f3cc53297d94f2b960ceb2665b3d6/App/Donut/DonutGallery.swift) 的筛选、搜索与详情入口
+- Apple [Backyard Birds](https://github.com/apple/sample-backyard-birds/blob/1843d5655bf884b501e2889ad9862ec58978fdbe/Multiplatform/Navigation/AppTabView.swift) 的独立标签页导航
+- Airbnb [HorizonCalendar](https://github.com/airbnb/HorizonCalendar/blob/6f8494b88c49cf82055a1d072a76a7f5e6fd5206/Example/HorizonCalendarExample/HorizonCalendarExample/DayRangeIndicatorView.swift) 的连续日期范围显示
 - [TCA Search](https://github.com/pointfreeco/swift-composable-architecture/blob/499fef4d93b1e486b117c8648851bb5a27962b8a/Examples/Search/Search/SearchView.swift) 的搜索延迟与取消
 - [Firestore LocalDocumentsView](https://github.com/firebase/firebase-ios-sdk/blob/18eaba40c389ec4780584ae9597519afb6d79a53/Firestore/core/src/local/local_documents_view.cc) 的远端数据和本地写入合并
 - [Nuke ImagePipeline](https://github.com/kean/Nuke/blob/e548f7a430834410469ca4fb76d2b2bbb761f28d/Sources/Nuke/Pipeline/ImagePipeline.swift) 的相同图片请求合并
