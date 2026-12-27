@@ -27,7 +27,7 @@ const EXIF_LIMITS = { ifdEntries: 64, gpsEntries: 32, asciiLength: 256 };
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Cleanup-Token",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Cleanup-Token, X-Owner-App",
 };
 
 function calcGps(dv, base, gpsPtr, little) {
@@ -577,6 +577,34 @@ async function musicLibrary(request, sql, env) {
   return json({ revision: Number(rows[0].revision) });
 }
 
+// 复用机主短信服务的实现和云端密钥。不同应用使用独立的验证状态和会话。
+const selfAuthenticated = new Set([
+  "/api/music/state", "/api/music/session", "/api/music/device-plays", "/api/cos-clean"
+]);
+const trackPaths = new Set(["/api/tracks", "/api/tracks/days"]);
+
+async function requireOwner(request, env, path) {
+  const client = request.headers.get("X-Owner-App") || "food";
+  const loginPath = ["/auth/send", "/auth/verify", "/auth/logout"].includes(path);
+  if (client !== "food" && client !== "journal") return json({ error: "未知应用" }, 400);
+  if (client === "journal" && !loginPath && !trackPaths.has(path)) return json({ error: "无访问权限" }, 403);
+  if (loginPath && request.method !== "POST") return json({ error: "仅支持 POST" }, 405);
+  const auth = request.headers.get("Authorization") || "";
+  if (!loginPath && !/^Bearer [a-f0-9]{64}$/.test(auth)) return json({ error: "请先登录" }, 401);
+  if (!env.OWNER_LOGIN) return json({ error: "登录服务不可用" }, 503);
+  try {
+    const binding = env.OWNER_LOGIN;
+    const login = binding.get(binding.idFromName("myfood/v1/" + client));
+    if (loginPath) return await login.fetch(request);
+    const session = await login.fetch("https://owner/session", { headers: { Authorization: auth } });
+    if (session.status === 401) return json({ error: "登录已失效，请重新登录" }, 401);
+    if (session.status !== 200 || (await session.json()).ok !== true) throw new Error();
+    return null;
+  } catch {
+    return json({ error: "登录服务不可用" }, 503);
+  }
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const r = await runCosCleanup(env);
@@ -598,6 +626,10 @@ export default {
       if (path === "/api/music/tracks" && request.method === "GET") return json({ items: [], total: 0 });
       if (path === "/api/music/plays" && request.method === "POST") return json({ retired: true });
 
+      if (!selfAuthenticated.has(path)) {
+        const blocked = await requireOwner(request, env, path);
+        if (blocked) return blocked;
+      }
       if (typeof env.DATABASE_URL !== "string" || !env.DATABASE_URL) throw new Error("DATABASE_URL missing");
       const sql = neon(env.DATABASE_URL);
       if (path === "/api/music/session") return json({ error: "upgrade_required" }, 410);

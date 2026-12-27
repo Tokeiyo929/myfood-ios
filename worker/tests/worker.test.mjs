@@ -10,6 +10,21 @@ import { PGlite } from '@electric-sql/pglite';
 const source = await readFile(new URL('../src/worker.js', import.meta.url), 'utf8');
 const legacyMigration = await readFile(new URL('../migrations/legacy.sql', import.meta.url), 'utf8');
 const env = { MUSIC_CREATION_LIMIT: { limit: async () => ({ success: true }) }, DATABASE_URL: 'postgres://test', COS_SECRET_ID: 'test-id', COS_SECRET_KEY: 'test-secret', COS_BUCKET: 'test-123', COS_REGION: 'test-region', CLEANUP_TOKEN: 'test-cleanup', GITHUB_TOKEN: 'test-github', PLAYLIST_BACKUP_TOKEN: 'test-backup-token' };
+const fakeSession = "Bearer " + "a".repeat(64);
+const journalSession = "Bearer " + "b".repeat(64);
+env.OWNER_LOGIN = {
+  idFromName: name => name,
+  get: name => ({
+    async fetch(url, options) {
+      if (url instanceof Request) {
+        return Response.json({ forwarded: new URL(url.url).pathname, name });
+      }
+      const expected = name === "myfood/v1/journal" ? journalSession : fakeSession;
+      const ok = options.headers.Authorization === expected;
+      return Response.json({ ok }, { status: ok ? 200 : 401 });
+    }
+  })
+};
 let db, app, queries, requests, errors, remote, now;
 
 async function loadWorker() {
@@ -45,7 +60,7 @@ beforeEach(async () => {
 
 async function call(path, method = 'GET', body, headers = {}) {
   const response = await app.fetch(new Request(`https://test.invalid${path}`, {
-    method, headers: { 'Content-Type': 'application/json', ...headers },
+    method, headers: { 'Content-Type': 'application/json', Authorization: path.startsWith('/api/music/') ? '' : fakeSession, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   }), env);
   return { status: response.status, body: response.status === 204 ? null : await response.json(), headers: response.headers };
@@ -525,7 +540,7 @@ function exifImage(heic = false, little = true, coordinates = [21, 1, 48, 105, 5
 }
 async function upload(bytes, type = 'image/jpeg') {
   const form = new FormData(); form.set('image', new Blob([bytes], { type }), 'photo.jpg');
-  const response = await app.fetch(new Request('https://test.invalid/api/upload', { method: 'POST', body: form }), env);
+  const response = await app.fetch(new Request('https://test.invalid/api/upload', { method: 'POST', headers: { Authorization: fakeSession }, body: form }), env);
   return { status: response.status, body: await response.json() };
 }
 
@@ -636,4 +651,31 @@ test('cleanup refuses stalled COS pagination before deleting anything', async ()
 test('removed legacy routes return 404 without touching data', async () => {
   for (const path of ['/h5pick', '/api/migrate-regions']) assert.equal((await call(path)).status, 404);
   assert.equal(queries.length, 0);
+});
+
+test('owner login guards all personal data before accessing the database or storage', async () => {
+  for (const [path, method] of [
+    ['/api/foods', 'GET'], ['/api/foods/1', 'DELETE'], ['/api/foods/1', 'PATCH'],
+    ['/api/categories', 'GET'], ['/api/ingredients', 'POST'], ['/api/upload', 'POST'],
+    ['/api/quotes', 'GET'], ['/api/stats', 'GET'], ['/api/tracks', 'POST'], ['/api/tracks/days', 'GET']
+  ]) {
+    for (const Authorization of ['', 'Bearer invalid', journalSession]) {
+      assert.equal((await call(path, method, undefined, { Authorization })).status, 401);
+    }
+  }
+  assert.equal(queries.length, 0);
+  assert.equal(requests.length, 0);
+  assert.equal((await call('/api/config', 'GET', undefined, { Authorization: '' })).status, 200);
+  const journal = { 'X-Owner-App': 'journal', Authorization: journalSession };
+  assert.equal((await call('/api/foods', 'GET', undefined, journal)).status, 403);
+  assert.equal((await call('/api/tracks/days', 'GET', undefined, journal)).status, 200);
+  assert.equal((await call('/api/tracks/days', 'GET', undefined, { ...journal, Authorization: fakeSession })).status, 401);
+  for (const path of ['/auth/send', '/auth/verify', '/auth/logout']) {
+    const res = await call(path, 'POST', {}, {Authorization: ''});
+    assert.deepEqual(res.body, {forwarded: path, name: 'myfood/v1/food'});
+    assert.equal((await call(path, 'POST', {}, journal)).body.name, 'myfood/v1/journal');
+    assert.equal((await call(path)).status, 405);
+  }
+  const req = new Request('https://test.invalid/api/foods', {headers: {Authorization: fakeSession}});
+  assert.equal((await app.fetch(req, {...env, OWNER_LOGIN: undefined})).status, 503);
 });

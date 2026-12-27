@@ -19,9 +19,15 @@ GitHub Actions 的 [Worker regression](../.github/workflows/check-worker.yml) �
 
 ## 自动部署
 
-Cloudflare Workers Builds 关联私有仓库 `Tokeiyo929/myfood-ios`。生产分支为 `master`，构建目录为 `worker`，监听仓库根目录下的 `worker/**`。构建环境使用 `NODE_VERSION=24`，安装依赖后运行 `npm test`，通过后执行 `npx wrangler deploy`。其他分支使用 `npx wrangler preview`。仅改 iOS 时不会重新部署后端。
+Cloudflare Workers Builds 关联仓库 `Tokeiyo929/myfood-ios`。生产分支为 `master`，构建目录为 `worker`，监听仓库根目录下的 `worker/**`。构建环境使用 `NODE_VERSION=24`，安装依赖后运行 `npm test`，通过后执行 `npx wrangler deploy`。其他分支使用 `npx wrangler preview`。仅改 iOS 时不会重新部署后端。
 
 排查发布问题时，在 Cloudflare 的 `myfood-worker` 部署记录中核对提交 SHA，再检查 `/api/config` 和 `/api/version`。生产凭据保留在 Worker 运行时，构建测试无需数据库或 COS 凭据。
+
+## 机主访问控制
+
+在同一 Cloudflare 账号下，将 OWNER_LOGIN 绑定到已有短信服务导出的 OwnerLogin Durable Object。手机号、短信签名、云密钥均留在身份服务，由它限制发送次数、验证一次性验证码和管理会话。两个应用使用不同实例，互不挤掉登录状态。绑定缺失或校验服务故障时拒绝访问个人数据。
+
+客户端向 /auth/send 和 /auth/verify 发送 JSON，字段为 phone（+86 前缀）和验证时的 code。成功后将 token 保存到钥匙串，访问时使用 Bearer 认证。退出时调用 /auth/logout。山河手帖使用 X-Owner-App 请求头指定 journal，仅能处理轨迹。配置和版本号保持公开，曲库和维护操作沿用各自凭证。
 
 ## 运行配置
 
@@ -29,7 +35,7 @@ Cloudflare Workers Builds 关联私有仓库 `Tokeiyo929/myfood-ios`。生产分
 
 - `DATABASE_URL`：Neon 连接。
 - `COS_SECRET_ID` / `COS_SECRET_KEY`：图片签名、上传、列表与删除。
-- `GITHUB_TOKEN`：读取私有仓库的最新 Release。细粒度令牌只需授予 `Tokeiyo929/myfood-ios` 的 Contents 读取权限。该令牌仅供后端检查版本，下载 IPA 需登录有仓库权限的账号。
+- `GITHUB_TOKEN`：公开仓库可匿名读取最新 Release。细粒度令牌只需授予 `Tokeiyo929/myfood-ios` 的 Contents 读取权限。该令牌仅供后端检查版本。
 - `CLEANUP_TOKEN`：手动清理需匹配 `X-Cleanup-Token`；未配置时拒绝调用。
 - `PLAYLIST_BACKUP_TOKEN` 仅用于旧版设备播放次数同步，客户端通过 `X-Backup-Token` 提交。未配置时返回 401。
 

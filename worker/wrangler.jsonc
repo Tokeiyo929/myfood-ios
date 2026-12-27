@@ -5,6 +5,11 @@
   "compatibility_flags": ["nodejs_compat"],
   "triggers": { "crons": ["0 4 * * *"] },
   "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      { "name": "OWNER_LOGIN", "class_name": "OwnerLogin", "script_name": "aigf-bridge" }
+    ]
+  },
   "ratelimits": [
     { "name": "MUSIC_CREATION_LIMIT", "namespace_id": "39041", "simple": { "limit": 5, "period": 60 } }
   ],
