@@ -65,20 +65,17 @@ npm run db:migrate
 - `/api/stats` 分别报告监控和 COS 错误；COS 列表缓存 10 分钟。清理重新列桶，记录成功和失败 key。
 - `/api/version` 缓存 10 分钟；刷新失败可返回已有缓存，没有旧缓存则报错。
 
-## 音乐账号与 Neon
+## 音乐曲库与 Neon
 
-先部署 Worker，再发布音乐客户端。沿用已有的 `DATABASE_URL`，首次初始化会自动建表、视图和版本触发器。此次升级无需执行旧的删表迁移。
+客户端在系统钥匙串创建随机的 256 位曲库密钥。B 站登录只在客户端使用。服务端不接收登录会话，数据库仅保存曲库密钥摘要。
+`GET /api/music/state` 和 `PUT /api/music/state` 使用 Bearer 密钥，读写相同密钥下的完整快照。首次写入使用版本 0，按 IP 限速。请求上限为 8 MiB。收到 409 时重新读取并合并。
 
-- `POST /api/music/session` 临时接收扫码后的 SESSDATA，向 B 站 nav 接口核实登录状态和 UID。凭据不入库，禁止记录请求体。返回的 Bearer 会话有效期为 12 小时，`music_sessions` 只保存令牌摘要、UID 和过期时间。`DELETE /api/music/session` 撤销当前会话。
-- `GET /api/music/state` 读取会话账号的 revision 和 state。没有数据时 revision 为 0。`PUT /api/music/state` 提交同一版本和合并后的完整快照，请求体上限 8 MiB。版本不一致返回 409，客户端需重读。UID 只由会话决定。
-- 首次验证会合并设备原有数据。歌曲按 BVID 展示，原始曲库保留分 P。歌单、喜欢、收藏夹订阅、历史、队列、封面、歌词、分析数据和偏好保存在 JSONB 中。下载的音视频、登录凭据和设备标识不入快照。
-
-在 Neon SQL Editor 将示例 UID 换成账号页显示的数字即可查询。直接更新 `music_accounts.state` 时，触发器自动递增版本并更新时间。请保持字段名和类型不变。
+在 pgAdmin 中按 `music_libraries.id` 查询。修改 state 会递增版本并更新修改时间。
 
 ```sql
-SELECT bili_mid, revision, updated_at, state FROM music_accounts WHERE bili_mid = '123456';
-SELECT * FROM music_account_songs WHERE bili_mid = '123456';
-SELECT * FROM music_account_playlists WHERE bili_mid = '123456';
+SELECT id, revision, updated_at, state FROM music_libraries;
+SELECT * FROM music_library_songs;
+SELECT * FROM music_library_playlists;
 ```
 
 旧设备仍可通过 `/api/music/device-plays` 读写全局计数。该表缺少 UID，不自动并入个人账号。

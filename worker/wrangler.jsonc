@@ -5,6 +5,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "triggers": { "crons": ["0 4 * * *"] },
   "workers_dev": true,
+  "ratelimits": [
+    { "name": "MUSIC_CREATION_LIMIT", "namespace_id": "39041", "simple": { "limit": 5, "period": 60 } }
+  ],
   "routes": [
     { "pattern": "myfood.tuqingyu.xyz", "custom_domain": true }
   ],

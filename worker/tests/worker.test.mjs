@@ -9,7 +9,7 @@ import { PGlite } from '@electric-sql/pglite';
 
 const source = await readFile(new URL('../src/worker.js', import.meta.url), 'utf8');
 const legacyMigration = await readFile(new URL('../migrations/legacy.sql', import.meta.url), 'utf8');
-const env = { DATABASE_URL: 'postgres://test', COS_SECRET_ID: 'test-id', COS_SECRET_KEY: 'test-secret', COS_BUCKET: 'test-123', COS_REGION: 'test-region', CLEANUP_TOKEN: 'test-cleanup', GITHUB_TOKEN: 'test-github', PLAYLIST_BACKUP_TOKEN: 'test-backup-token' };
+const env = { MUSIC_CREATION_LIMIT: { limit: async () => ({ success: true }) }, DATABASE_URL: 'postgres://test', COS_SECRET_ID: 'test-id', COS_SECRET_KEY: 'test-secret', COS_BUCKET: 'test-123', COS_REGION: 'test-region', CLEANUP_TOKEN: 'test-cleanup', GITHUB_TOKEN: 'test-github', PLAYLIST_BACKUP_TOKEN: 'test-backup-token' };
 let db, app, queries, requests, errors, remote, now;
 
 async function loadWorker() {
@@ -81,47 +81,38 @@ test('retired music routes keep older clients working without touching the datab
   assert.deepEqual(queries, []);
 });
 
-test('music identity is verified by Bilibili, replay is scoped to an active server session', async () => {
-  const login = '/api/music/session', url = '/api/music/state';
+test('music sync works without Bilibili, isolates keys and checks revisions', async () => {
+  const url = '/api/music/state';
   const state = { library: [{ bvid: 'BV1d6Et6WE8E', cid: 42 }], local_play_counts: { BV1d6Et6WE8E: 7 },
     local_playlists: { commute: ['BV1d6Et6WE8E'] }, local_search_history: ['test'] };
+  const auth = { Authorization: 'Bearer ' + 'a'.repeat(64) };
+  const other = { Authorization: 'Bearer ' + 'b'.repeat(64) };
+  assert.equal((await call('/api/music/session', 'POST', {})).status, 410);
   assert.equal((await call(url)).status, 401);
-  assert.equal((await call(login, 'POST', { mid: '123' })).status, 401);
-  assert.equal((await call(login, 'POST', { sessdata: 'x; DedeUserID=123' })).status, 401);
-  remote = () => Response.json({ code: -101, data: { isLogin: false } });
-  assert.equal((await call(login, 'POST', { sessdata: 'invalid' })).status, 401);
-  remote = () => new Response('', { status: 412 });
-  assert.equal((await call(login, 'POST', { sessdata: 'blocked' })).status, 502);
-  assert.equal(queries.length, 0);
-  remote = (endpoint, options) => {
-    assert.equal(endpoint, 'https://api.bilibili.com/x/web-interface/nav');
-    assert.equal(options.redirect, 'error');
-    return Response.json({ code: 0, data: { mid: options.headers.Cookie === 'SESSDATA=good' ? 123 : 456, isLogin: true } });
-  };
-  const { body: a } = await call(login, 'POST', { sessdata: 'good', mid: 456 });
-  assert.equal(a.mid, '123');
-  const auth = { Authorization: 'Bearer ' + a.token };
-  assert.deepEqual((await call(url, 'GET', undefined, auth)).body, { mid: '123', revision: 0, state: {} });
-  assert.equal((await call(url, 'PUT', { revision: 0, state: { ...state, bilibili_sessdata: 'no' } }, auth)).status, 400);
-  assert.equal((await call(url, 'PUT', { revision: 0, state, mid: 456 }, auth)).body.revision, 1);
+  assert.equal((await call(url, 'GET', undefined, { Authorization: 'Bearer bad' })).status, 401);
+  assert.deepEqual((await call(url, 'GET', undefined, auth)).body, { revision: 0, state: {} });
+  for (const key of ['bilibili_sessdata', 'video_gravity', 'local_fav_subscriptions']) {
+    assert.equal((await call(url, 'PUT', { revision: 0, state: { ...state, [key]: 'no' } }, auth)).status, 400);
+  }
+  for (const fields of [{local_play_counts: {BV: 'x'}}, {local_play_history: []}, {local_queue_snapshot: {}}]) {
+    assert.equal((await call(url, 'PUT', { revision: 0, state: { ...state, ...fields } }, auth)).status, 400);
+  }
+  assert.equal((await call(url, 'PUT', { revision: 0, state }, auth)).body.revision, 1);
   assert.equal((await call(url, 'PUT', { revision: 0, state }, auth)).status, 409);
   assert.deepEqual((await call(url, 'GET', undefined, auth)).body.state, state);
   assert.equal((await call(url, 'PUT', { revision: 1, state }, auth)).body.revision, 2);
-  await db.query("UPDATE music_accounts SET state = jsonb_set(state, '{local_play_counts,BV1d6Et6WE8E}', '12') WHERE bili_mid='123'");
+  await db.query("UPDATE music_libraries SET state = jsonb_set(state, '{local_play_counts,BV1d6Et6WE8E}', '12')");
   assert.equal((await call(url, 'PUT', { revision: 2, state }, auth)).status, 409);
   assert.equal((await call(url, 'GET', undefined, auth)).body.state.local_play_counts.BV1d6Et6WE8E, 12);
-  const songs = await db.query('SELECT bili_mid, video_id, play_count FROM music_account_songs');
-  assert.deepEqual(songs.rows, [{ bili_mid: '123', video_id: 'BV1d6Et6WE8E', play_count: '12' }]);
-  const lists = await db.query('SELECT * FROM music_account_playlists');
-  assert.deepEqual(lists.rows, [{ bili_mid: '123', playlist_name: 'commute', tracks: ['BV1d6Et6WE8E'] }]);
-  const { body: b } = await call(login, 'POST', { sessdata: 'other' });
-  const other = { Authorization: 'Bearer ' + b.token };
+  assert.deepEqual((await db.query('SELECT video_id, play_count FROM music_library_songs')).rows,
+    [{ video_id: 'BV1d6Et6WE8E', play_count: '12' }]);
+  assert.deepEqual((await db.query('SELECT playlist_name, tracks FROM music_library_playlists')).rows,
+    [{ playlist_name: 'commute', tracks: ['BV1d6Et6WE8E'] }]);
   assert.deepEqual((await call(url + '?mid=123', 'GET', undefined, other)).body.state, {});
-  assert.equal((await call(url, 'PUT', { revision: 3, state, mid: '123' }, other)).status, 409);
-  assert.equal((await call(login, 'DELETE', undefined, auth)).status, 200);
-  assert.equal((await call(url, 'GET', undefined, auth)).status, 401);
-  await db.query("UPDATE music_sessions SET expires_at = now() - interval '1 minute'");
-  assert.equal((await call(url, 'GET', undefined, other)).status, 401);
+  assert.equal((await call(url, 'PUT', { revision: 3, state }, other)).status, 409);
+  assert.equal((await db.query('SELECT access_hash FROM music_libraries')).rows[0].access_hash,
+    createHash('sha256').update('a'.repeat(64)).digest('hex'));
+  assert.deepEqual(requests, []);
   assert.deepEqual(errors, []);
 });
 
