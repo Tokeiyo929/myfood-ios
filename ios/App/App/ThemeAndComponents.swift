@@ -214,40 +214,6 @@ func hideKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
 
-// 类别/原料 chip
-struct ChipView: View {
-    let text: String
-    var action: (() -> Void)?
-
-    var body: some View {
-        Button {
-            action?()
-        } label: {
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.primary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.primary.opacity(0.5)))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// 自适应换行 chips（类别建议/原料列表）
-struct FlowChips: View {
-    let items: [String]
-    var action: (String) -> Void
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), alignment: .leading)], alignment: .leading, spacing: 6) {
-            ForEach(items, id: \.self) { item in
-                ChipView(text: item) { action(item) }
-            }
-        }
-    }
-}
-
 // 记录卡片（历史页）
 struct RecordCardView: View {
     let record: DecoratedRecord

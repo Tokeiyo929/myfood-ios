@@ -1,7 +1,7 @@
 import UIKit
 
 // runner 截图并回写 ack，页面就绪与截图确认均有超时断言。
-// 通过 AppModel 的真实导航打开 12 个页面，等待其模型就绪。
+// 通过 AppModel 的真实导航检查各个页面，等待其模型就绪。
 enum SmokeTour {
     #if DEBUG
     static let enabled = ProcessInfo.processInfo.arguments.contains("-autoSmoke")
@@ -43,7 +43,25 @@ enum SmokeTour {
         app.detail.open(recordId: first.id)
         app.historyPath = [first.id]
         try await waitUntil("详情加载") { app.detail.loaded }
+        try await Task.sleep(for: .milliseconds(600))
         try await shot("02-detail")
+        app.detail.showCategoryPicker = true
+        try await Task.sleep(for: .milliseconds(800))
+        try await shot("02a-category")
+        app.detail.showCategoryPicker = false
+        try await Task.sleep(for: .milliseconds(600))
+        app.detail.page = .taste
+        app.detail.commentInput = "口感松软，甜度刚好。"
+        try await Task.sleep(for: .milliseconds(400))
+        try await shot("02b-taste")
+        app.detail.page = .ingredients
+        app.detail.nutritionFlags = ["高糖", "高蛋白"]
+        app.detail.ingredientSearch = "可可粉"
+        app.detail.ingredientAmount = "8.5"
+        try await Task.sleep(for: .milliseconds(400))
+        try await shot("02c-ingredients")
+        app.detail.page = .basic
+        try await Task.sleep(for: .milliseconds(400))
         app.detail.smokePresentOcr()
         try await waitUntil("OCR识别") { app.detail.ocrVM?.recognized == true }
         try await shot("03-ocr")

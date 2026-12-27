@@ -1,74 +1,68 @@
 import SwiftUI
 import PhotosUI
 
-// MARK: - 详情视图
-
 struct DetailView: View {
+    typealias Field = DetailViewModel.Field
     let recordId: Int
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var focus: Field?
     @State private var showDeleteConfirm = false
     @State private var pendingSwitch: Int?
-    @State private var showSwitchConfirm = false
+    @State private var showLeaveConfirm = false
+    @State private var expanded = false
+    @State private var invalidField: Field?
+
+    private var vm: DetailViewModel { app.detail }
+    private var tint: Color { scheme == .dark ? Color.mint : Theme.primary }
+
 
     var body: some View {
         @Bindable var vm = app.detail
+        let dirty = vm.hasUnsavedChanges
         Group {
-            if app.detail.loaded {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        stripSection
-                        basicSection
-                        flavorSection
-                        commentSection
-                        ingredientSection
-                        actionSection
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+            if vm.loaded {
+                editor
+            } else if let error = vm.loadError {
+                ContentUnavailableView {
+                    Label("无法打开记录", systemImage: "exclamationmark.triangle")
+                } description: { Text(error) } actions: {
+                    Button("重试") { Task { await vm.loadAll() } }
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .tapToDismissKeyboard()
             } else {
-                if let error = vm.loadError {
-                    ContentUnavailableView {
-                        Label("无法打开记录", systemImage: "exclamationmark.triangle")
-                    } description: { Text(error) } actions: {
-                        Button("重试") { Task { await vm.loadAll() } }
-                    }
-                } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .disabled(vm.saving)
         .overlay { if vm.saving { ProgressView().padding().background(.regularMaterial, in: Capsule()) } }
-        .navigationTitle("详情")
+        .navigationTitle(dirty ? "未保存" : "编辑记录")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(vm.saving || dirty)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar { actions(protectChanges: vm.saving || dirty) }
+        .tint(tint)
         .toast($vm.toast)
-        .keyboardDoneBar()
         .task(id: recordId) {
             guard !vm.loaded else { return }
             vm.open(recordId: recordId)
             await vm.loadAll()
         }
         .onDisappear { vm.voice.cancel() }
-        .confirmationDialog("确定要删除这条记录吗？此操作不可恢复", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除", role: .destructive) { vm.deleteCurrent() }
+        .confirmationDialog("删除这条记录？此操作不可恢复", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除记录", role: .destructive) { vm.deleteCurrent() }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("从相册选择") { vm.choosePhoto(for: vm.recordId, camera: false, mode: .replace) }
-                    Button("拍照") { vm.choosePhoto(for: vm.recordId, camera: true, mode: .replace) }
-                } label: { Label("更换照片", systemImage: "camera") }
-                .disabled(!vm.loaded || vm.saving)
-            }
+        .confirmationDialog("有修改尚未保存", isPresented: $showLeaveConfirm, titleVisibility: .visible) {
+            Button(pendingSwitch == nil ? "保存并返回" : "保存并切换") { save(leaving: true) }
+            Button("放弃修改", role: .destructive) { leave() }
+            Button("继续编辑", role: .cancel) {}
         }
+        .sheet(isPresented: $vm.showCategoryPicker) { DetailCategoryPicker(vm: vm) }
         .photosPicker(isPresented: $vm.showingPhotoPicker, selection: $vm.pickedItem, matching: .images, preferredItemEncoding: .current)
         .onChange(of: vm.pickedItem) { _, item in vm.handlePickedItem(item) }
         .fullScreenCover(isPresented: $vm.showingCamera) {
-            CameraPicker { image in
-                vm.receivePhoto(image)
-            }
-            .ignoresSafeArea()
+            CameraPicker { image in vm.receivePhoto(image) }.ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $vm.ocrPresented) {
             if let ocr = vm.ocrVM {
@@ -78,332 +72,428 @@ struct DetailView: View {
         }
     }
 
-    private var stripSection: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 8) {
-                ForEach(app.detail.stripRecords.map { DecoratedRecord(record: $0) }, id: \.id) { row in
-                    let rid = row.id
-                    let rec = row.record
-                    Button {
-                        guard rid != app.detail.recordId else { return }
-                        if app.detail.hasUnsavedChanges {
-                            pendingSwitch = rid
-                            showSwitchConfirm = true
-                        } else { app.detail.selectRecord(rid) }
-                    } label: {
-                        VStack(spacing: 3) {
-                            RemoteImage(path: rec["image_path"] as? String)
-                                .frame(width: 96, height: 96)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(rid == app.detail.recordId ? Theme.primary : .clear, lineWidth: 2)
-                                )
-                            Text((rec["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "未命名")
-                                .font(.system(size: 11))
-                                .lineLimit(1)
-                                .frame(width: 96)
+    @ToolbarContentBuilder private func actions(protectChanges: Bool) -> some ToolbarContent {
+        if protectChanges {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("历史", systemImage: "chevron.backward") { requestLeave(nil) }
+                    .labelStyle(.titleAndIcon)
+                    .disabled(vm.saving)
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Menu {
+                Button("从相册换图", systemImage: "photo") { vm.choosePhoto(for: vm.recordId, camera: false) }
+                Button("拍照换图", systemImage: "camera") { vm.choosePhoto(for: vm.recordId, camera: true) }
+                Divider()
+                Button("删除记录", systemImage: "trash", role: .destructive) {
+                    focus = nil
+                    showDeleteConfirm = true
+                }
+            } label: { Label("更多", systemImage: "ellipsis.circle") }
+            .disabled(!vm.loaded || vm.saving)
+            Button("保存") { save() }
+                .fontWeight(.semibold)
+                .disabled(!vm.loaded || vm.saving || vm.recording)
+        }
+        ToolbarItemGroup(placement: .keyboard) {
+            Button("上一项", systemImage: "chevron.up") { focus = adjacent(-1) }
+                .disabled(adjacent(-1) == nil)
+            Button("下一项", systemImage: "chevron.down") { focus = adjacent(1) }
+                .disabled(adjacent(1) == nil)
+            Spacer()
+            Button("完成") { focus = nil }
+        }
+    }
+
+    private func requestLeave(_ id: Int?) {
+        guard !vm.saving, id != vm.recordId else { return }
+        focus = nil
+        pendingSwitch = id
+        if vm.hasUnsavedChanges { showLeaveConfirm = true }
+        else { leave() }
+    }
+
+    private func leave() {
+        if let id = pendingSwitch {
+            vm.selectRecord(id)
+            invalidField = nil
+            expanded = false
+        } else {
+            dismiss()
+        }
+    }
+
+    private func save(leaving: Bool = false) {
+        if let issue = vm.validationIssue {
+            reveal(issue)
+            return
+        }
+        focus = nil
+        invalidField = nil
+        vm.saveDetail { if leaving { leave() } }
+    }
+
+    private func reveal(_ issue: DetailViewModel.Issue) {
+        vm.page = issue.field.page
+        invalidField = issue.field
+        // 先挂载目标页的输入框，再让系统滚动到光标位置。
+        if issue.field == .preference { vm.toast = issue.message }
+        DispatchQueue.main.async { focus = issue.field }
+    }
+
+    private var fields: [Field] {
+        switch vm.page {
+        case .basic:
+            var order: [Field] = [.name, .brand, .original, .discount, .weight]
+            if expanded { order += [.origin, .manufacturer] }
+            return order + [.companions]
+        case .taste: return [.comment]
+        case .ingredients: return [.ingredient, .amount]
+        }
+    }
+
+    private func adjacent(_ offset: Int, from field: Field? = nil) -> Field? {
+        let order = fields
+        guard let field = field ?? focus, let index = order.firstIndex(of: field),
+              order.indices.contains(index + offset) else { return nil }
+        return order[index + offset]
+    }
+
+    private var editor: some View {
+        @Bindable var vm = app.detail
+        return VStack(spacing: 0) {
+            if focus == nil {
+                DetailRecordStrip(vm: vm) { requestLeave($0) }
+                    .padding(.vertical, 10)
+            }
+            Picker("编辑分区", selection: $vm.page) {
+                ForEach(DetailViewModel.Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 4)
+            .onChange(of: vm.page) { _, page in
+                if focus?.page != page { focus = nil }
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        switch vm.page {
+                        case .basic: basic
+                        case .taste: taste
+                        case .ingredients: ingredients
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(rid == app.detail.recordId ? .isSelected : [])
-                    .contextMenu {
-                        Button("从相册选择") { app.detail.choosePhoto(for: rid, camera: false, mode: .replace) }
-                        Button("拍照") { app.detail.choosePhoto(for: rid, camera: true, mode: .replace) }
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 30)
+                }
+                .id(vm.page)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: focus) { _, field in
+                    guard let field else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(field, anchor: .center) }
                 }
             }
-            .padding(.vertical, 4)
+            .id(vm.recordId)
         }
-        .confirmationDialog("当前修改还没有保存", isPresented: $showSwitchConfirm, titleVisibility: .visible) {
-            Button("放弃修改并切换", role: .destructive) {
-                if let pendingSwitch { app.detail.selectRecord(pendingSwitch) }
-            }
-            Button("继续编辑", role: .cancel) {}
-        }
+        .frame(maxWidth: 700)
+        .frame(maxWidth: .infinity)
+        .background(Theme.listBackground)
     }
 
-    private var basicSection: some View {
-        @Bindable var vm = app.detail
-        return section("基本信息") {
-            HStack {
-                Spacer()
-                Menu {
-                    Button("从相册识别") { vm.choosePhoto(for: vm.recordId, camera: false, mode: .ocr) }
-                    Button("拍照识别") { vm.choosePhoto(for: vm.recordId, camera: true, mode: .ocr) }
-                } label: {
-                    Text("📷 OCR识别")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.primary)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.primary.opacity(0.5)))
-                }
-            }
-            field("产品名称", text: $vm.name)
-            field("品牌", text: $vm.brandName)
-            field("原产地(选填,如丹东)", text: $vm.originCountry)
-            field("制造商(选填)", text: $vm.manufacturer)
-            HStack(spacing: 8) {
-                field("克重(选填,单位克)", text: $vm.weightG, number: true)
-                field("同伴(选填)", text: $vm.companions)
-            }
-            HStack(spacing: 8) {
-                field("原价", text: $vm.priceOrig, number: true)
-                field("折扣价(选填)", text: $vm.priceDisc, number: true)
-            }
-            freshnessPicker(vm)
-            nutritionFlagsPicker(vm)
-            HStack(spacing: 8) {
-                Text("值不值得").font(.system(size: 14, weight: .bold))
-                Button {
-                    vm.worthIt = vm.worthIt == "yes" ? "" : "yes"
-                } label: {
-                    Text("值").font(.system(size: 14, weight: .bold))
-                        .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(vm.worthDisplay.yes ? Theme.primary : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(vm.worthDisplay.yes ? Color.white : Theme.primary)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    vm.worthIt = vm.worthIt == "no" ? "" : "no"
-                } label: {
-                    Text("不值").font(.system(size: 14, weight: .bold))
-                        .padding(.horizontal, 14).padding(.vertical, 6)
-                        .background(vm.worthDisplay.no ? Theme.bad : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(vm.worthDisplay.no ? Color.white : Theme.bad)
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            HStack(spacing: 6) {
-                Text("复购").font(.system(size: 14, weight: .bold))
-                Text("\(vm.currentRepurchase) 次").font(.system(size: 14))
-                Spacer()
-                Text(vm.prevRecordLabel).font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            field("搜索产品类别", text: $vm.categorySearch)
-                .onChange(of: vm.categorySearch) { _, q in vm.onCategorySearch(q) }
-            if !vm.categorySuggestions.isEmpty {
-                FlowChips(items: vm.categorySuggestions) { vm.pickCategory($0) }
-            }
-            if !vm.selectedCategory.isEmpty {
-                ChipView(text: "✕ \(vm.selectedCategory)") { vm.selectedCategory = "" }
-            }
-        }
-    }
+    // MARK: - 基本信息
 
-    private var flavorSection: some View {
+    @ViewBuilder private var basic: some View {
         @Bindable var vm = app.detail
-        return section("味道与偏好") {
-            HStack(alignment: .top, spacing: 12) {
-                FlavorWheelView(levels: $vm.flavorLevels)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 180)
-                PreferenceTrackView(
-                    selectedLevel: app.detail.currentPref?.level,
-                    onLevel: { app.detail.setPrefLevel($0) }
-                )
-                .frame(maxWidth: 130)
-                .frame(height: 170)
-            }
-            Button("↻ 重置") { app.detail.resetFlavors() }
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.primary)
-                .frame(maxWidth: .infinity)
-                .buttonStyle(.plain)
-        }
-    }
-
-    private var commentSection: some View {
-        @Bindable var vm = app.detail
-        return section("评论") {
-            ForEach(Array(vm.comments.enumerated()), id: \.offset) { idx, comment in
-                HStack(alignment: .top, spacing: 8) {
-                    Text("· " + comment)
-                        .font(.system(size: 14))
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        .onTapGesture { vm.editComment(idx) }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHint("编辑这条评论")
-                    Button("删除") { vm.deleteComment(idx) }
-                        .font(.system(size: 13))
-                        .foregroundStyle(.red)
-                        .buttonStyle(.plain)
-                }
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $vm.commentInput)
-                        .font(.system(size: 14))
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 60)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(white: 0.85)))
-                    if vm.commentInput.isEmpty {
-                        Text("添加评论").font(.body).foregroundStyle(Color(.placeholderText)).padding(10).allowsHitTesting(false)
-                    }
-                }
-                VoiceButtonView(recording: vm.recording, onStart: { vm.startVoice() }, onEnd: { vm.stopVoice() })
-            }
+        group("商品", accessory: { scanMenu }) {
+            field(.name, "名称", $vm.name, prompt: "填写食物名称")
+            Divider()
+            field(.brand, "品牌", $vm.brandName)
+            Divider()
             Button {
-                vm.saveDetail()
+                focus = nil
+                vm.showCategoryPicker = true
             } label: {
-                Text(vm.editingCommentIndex == nil ? "保存记录和评论" : "保存记录并完成编辑")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 36)
-                    .background(Theme.primary, in: RoundedRectangle(cornerRadius: 8))
+                HStack {
+                    label("类别")
+                    Text(vm.selectedCategory.isEmpty ? "选择类别" : vm.selectedCategory)
+                        .foregroundStyle(vm.selectedCategory.isEmpty ? Color.secondary : .primary)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            Divider()
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                field(.original, "原价", $vm.priceOrig, unit: "元")
+                if !typeSize.isAccessibilitySize { Divider().frame(height: 22) }
+                field(.discount, "折扣价", $vm.priceDisc, unit: "元")
+            }
+            Divider()
+            field(.weight, "克重", $vm.weightG, unit: "克")
+            Divider()
+            Button {
+                if focus == .origin || focus == .manufacturer { focus = nil }
+                withAnimation { expanded.toggle() }
+            } label: {
+                HStack {
+                    Text("产地与制造商")
+                    Spacer()
+                    if !expanded {
+                        Text([vm.originCountry, vm.manufacturer].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.footnote.weight(.semibold))
+                }
+                .font(.subheadline)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(tint)
+            if expanded {
+                Divider()
+                field(.origin, "原产地", $vm.originCountry)
+                Divider()
+                field(.manufacturer, "制造商", $vm.manufacturer)
+            }
+        }
+        group("我的评价", accessory: {
+            Text("复购 \(vm.currentRepurchase) 次").font(.footnote).foregroundStyle(.secondary)
+        }) {
+            choices("偏好", count: AppConfig.shared?.preferences.count ?? 3) {
+                ForEach(AppConfig.shared?.preferences ?? [], id: \.value) { pref in
+                    DetailChoice(label: pref.label, selected: vm.currentPref?.value == pref.value) {
+                        vm.setPrefLevel(pref.level)
+                    }
+                }
+            }
+            .id(Field.preference)
+            warning(.preference)
+            Divider()
+            choices("性价比", count: 2) {
+                DetailChoice(label: "值", selected: vm.worthIt == "yes") {
+                    vm.worthIt = vm.worthIt == "yes" ? "" : "yes"
+                }
+                DetailChoice(label: "不值", selected: vm.worthIt == "no", color: Theme.bad) {
+                    vm.worthIt = vm.worthIt == "no" ? "" : "no"
+                }
+            }
+            Divider()
+            field(.companions, "同伴", $vm.companions, prompt: "和谁一起吃")
+        }
+        if !vm.prevRecordLabel.isEmpty {
+            Text(vm.prevRecordLabel).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
         }
     }
 
-    private var ingredientSection: some View {
+    // MARK: - 口味与评论
+
+    @ViewBuilder private var taste: some View {
         @Bindable var vm = app.detail
-        return section("原料") {
-            HStack(spacing: 8) {
-                field("原料", text: $vm.ingredientSearch)
-                field("含量%", text: $vm.ingredientAmount, number: true)
-                    .frame(width: 90)
+        group(vm.editingCommentIndex == nil ? "写评论" : "编辑评论", accessory: {
+            if vm.editingCommentIndex != nil {
+                Button("取消编辑") { vm.cancelCommentEdit(); focus = nil }
+            } else {
+                Text(vm.recording ? "正在听…" : "按住话筒说话").font(.footnote).foregroundStyle(.secondary)
             }
-            if let p = vm.ingredientPreview {
-                let label = "＋ 确认添加：\(p.name)" + (p.amount.isEmpty ? "" : " (\(p.amount)%)")
-                Button(label) {
-                    vm.confirmIngredient()
+        }) {
+            HStack(alignment: .bottom, spacing: 12) {
+                TextField("记下这次的感受", text: $vm.commentInput, axis: .vertical)
+                    .lineLimit(3...6)
+                    .focused($focus, equals: .comment)
+                    .id(Field.comment)
+                VoiceButtonView(recording: vm.recording, onStart: { vm.startVoice() }, onEnd: { vm.stopVoice() })
+            }
+            .padding(.vertical, 12)
+            if vm.editingCommentIndex != nil && vm.commentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("保存后将删除这条评论").font(.footnote).foregroundStyle(.red).padding(.bottom, 10)
+            }
+        }
+        group("口味", accessory: {
+            Button("重置", systemImage: "arrow.counterclockwise") { vm.resetFlavors() }
+                .labelStyle(.titleAndIcon)
+        }) {
+            DetailFlavorEditor(vm: vm)
+        }
+        if !vm.comments.isEmpty {
+            group("已有评论", accessory: { Text("\(vm.comments.count) 条").foregroundStyle(.secondary) }) {
+                ForEach(Array(vm.comments.enumerated()), id: \.offset) { index, comment in
+                    if index != 0 { Divider() }
+                    HStack {
+                        Button { editComment(index) } label: {
+                            Text(comment)
+                                .foregroundStyle(vm.editingCommentIndex == index ? tint : Color.primary)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("编辑这条评论")
+                        Menu {
+                            Button("编辑", systemImage: "pencil") { editComment(index) }
+                            Button("删除评论", systemImage: "trash", role: .destructive) { vm.deleteComment(index) }
+                        } label: {
+                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("评论操作")
+                    }
+                    .padding(.vertical, 8)
                 }
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.primary)
-                .buttonStyle(.plain)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), alignment: .leading)]) {
+        }
+    }
+
+    private func editComment(_ index: Int) {
+        vm.editComment(index)
+        if vm.editingCommentIndex == index { focus = .comment }
+    }
+
+    // MARK: - 原料与营养
+
+    @ViewBuilder private var ingredients: some View {
+        @Bindable var vm = app.detail
+        group("新鲜度", accessory: { Text("选填").foregroundStyle(.secondary) }) {
+            optionGrid(count: 4) {
+                ForEach(FoodFreshness.allCases) { item in
+                    DetailChoice(label: item.label, selected: vm.freshness == item.rawValue) {
+                        vm.freshness = vm.freshness == item.rawValue ? "" : item.rawValue
+                    }
+                }
+            }
+        }
+        group("营养标记", accessory: { Text("可多选").foregroundStyle(.secondary) }) {
+            optionGrid(count: 3) {
+                ForEach(NutritionFlag.allCases) { item in
+                    let selected = vm.nutritionFlags.contains(item.rawValue)
+                    DetailChoice(label: item.label, selected: selected, color: item.isGood ? Theme.primary : Theme.bad) {
+                        if selected { vm.nutritionFlags.remove(item.rawValue) }
+                        else { vm.nutritionFlags.insert(item.rawValue) }
+                    }
+                }
+            }
+        }
+        group("原料", accessory: { scanMenu }) {
+            field(.ingredient, "名称", $vm.ingredientSearch, prompt: "填写原料名称")
+            Divider()
+            field(.amount, "含量", $vm.ingredientAmount, unit: "%")
+            Divider()
+            Button("添加下一项", systemImage: "plus.circle") {
+                if let issue = vm.ingredientIssue { reveal(issue); return }
+                vm.confirmIngredient()
+                focus = .ingredient
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .disabled(vm.ingredientPreview == nil)
+        }
+        if !vm.ingredients.isEmpty {
+            group("已添加", accessory: { Text("\(vm.ingredients.count) 项").foregroundStyle(.secondary) }) {
                 ForEach(Array(vm.ingredients.enumerated()), id: \.offset) { index, item in
                     if let name = item["name"] as? String {
                         let amount = (item["amount"] as? NSNumber)?.stringValue ?? item["amount"] as? String ?? ""
-                        ChipView(text: "✕ " + name + (amount.isEmpty ? "" : " (\(amount)%)")) {
-                            if vm.ingredients.indices.contains(index) { vm.ingredients.remove(at: index) }
-                        }
-                        .accessibilityLabel("移除原料 \(name)")
-                    }
-                }
-            }
-        }
-    }
-
-    private var actionSection: some View {
-        HStack(spacing: 12) {
-            Button { app.detail.saveDetail() } label: {
-                Text("保存")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 44)
-                    .background(Theme.primary, in: RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-            .disabled(!app.detail.canSave)
-            Button { showDeleteConfirm = true } label: {
-                Text("删除")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity).frame(height: 44)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 15, weight: .bold))
-            content()
-        }
-    }
-
-    // 新鲜度单选：四选一、非必填；再次轻点已选项即清除
-    private func freshnessPicker(_ vm: DetailViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("新鲜度").font(.system(size: 14, weight: .bold))
-                Text("选填").font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), alignment: .leading)], alignment: .leading, spacing: 8) {
-                ForEach(FoodFreshness.allCases) { item in
-                    let selected = vm.freshness == item.rawValue
-                    Button {
-                        vm.freshness = selected ? "" : item.rawValue
-                    } label: {
-                        HStack(spacing: 4) {
-                            if selected {
-                                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                        if index > 0 { Divider() }
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            if !amount.isEmpty { Text(amount + "%").foregroundStyle(.secondary) }
+                            Button {
+                                if vm.ingredients.indices.contains(index) { vm.ingredients.remove(at: index) }
+                            } label: {
+                                Image(systemName: "minus.circle").frame(width: 44, height: 44)
                             }
-                            Text(item.label)
-                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                .lineLimit(1)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("移除原料 \(name)")
                         }
-                        .foregroundStyle(selected ? Color.white : Theme.primary)
-                        .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(selected ? Theme.primary : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Theme.primary : Color(.separator)))
                     }
-                .buttonStyle(.plain)
-                .accessibilityLabel("新鲜度 \(item.label)")
-                .accessibilityHint(selected ? "再次轻点清除选择" : "选择\(item.label)")
-                .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
         }
     }
 
-    // 营养标记多选：高糖/高油选中红色、高蛋白选中绿色，未选中三者同款中性灰；再次轻点取消
-    private func nutritionFlagsPicker(_ vm: DetailViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("营养标记").font(.system(size: 14, weight: .bold))
-                Text("选填,可多选").font(.system(size: 11)).foregroundStyle(.secondary)
+    // MARK: - 通用表单控件
+
+    private var scanMenu: some View {
+        Menu {
+            Button("从相册识别", systemImage: "photo") { vm.choosePhoto(for: vm.recordId, camera: false, mode: .ocr) }
+            Button("拍照识别", systemImage: "camera") { vm.choosePhoto(for: vm.recordId, camera: true, mode: .ocr) }
+        } label: { Label("识别文字", systemImage: "text.viewfinder") }
+    }
+
+    private func group<Accessory: View, Content: View>(_ title: String, @ViewBuilder accessory: () -> Accessory,
+                                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title).font(.subheadline.weight(.semibold))
+                Spacer()
+                accessory().font(.subheadline)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), alignment: .leading)], alignment: .leading, spacing: 8) {
-                ForEach(NutritionFlag.allCases) { item in
-                    let selected = vm.nutritionFlags.contains(item.rawValue)
-                    Button {
-                        if selected {
-                            vm.nutritionFlags.remove(item.rawValue)
-                        } else {
-                            vm.nutritionFlags.insert(item.rawValue)
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if selected {
-                                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
-                            }
-                            Text(item.label)
-                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(selected ? Color.white : Theme.primary)
-                        .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(selected ? (item.isGood ? Theme.excellent : Theme.bad) : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? (item.isGood ? Theme.excellent : Theme.bad) : Color(.separator)))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("营养标记 \(item.label)")
-                    .accessibilityHint(selected ? "再次轻点取消标记" : "标记\(item.label)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: 28)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         }
     }
 
-    private func field(_ ph: String, text: Binding<String>, number: Bool = false) -> some View {
-        TextField(ph, text: text)
-            .font(.system(size: 14))
-            .keyboardType(number ? .numbersAndPunctuation : .default)
-            .submitLabel(.done)
-            .onSubmit { hideKeyboard() } // 表单字段 Return 直接收起
-            .padding(.horizontal, 10)
-            .frame(height: 40)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(white: 0.88)))
+    private func label(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 52, alignment: .leading)
+    }
+
+    private func field(_ id: Field, _ title: String, _ binding: Binding<String>,
+                       prompt: String = "选填", unit: String? = nil) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                                                 : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 0) {
+            layout {
+                label(title)
+                HStack(spacing: 4) {
+                    TextField(prompt, text: binding)
+                        .accessibilityLabel(title)
+                        .keyboardType(unit == nil ? .default : .decimalPad)
+                        .submitLabel(adjacent(1, from: id) == nil ? .done : .next)
+                        .focused($focus, equals: id)
+                        .onSubmit { focus = adjacent(1, from: id) }
+                        .frame(minHeight: 44)
+                    if let unit { Text(unit).font(.subheadline).foregroundStyle(.secondary) }
+                }
+            }
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+            .onTapGesture { focus = id }
+            warning(id)
+        }
+        .id(id)
+    }
+
+    @ViewBuilder private func warning(_ id: Field) -> some View {
+        if invalidField == id, let issue = vm.validationIssue, issue.field == id {
+            Text(issue.message).font(.footnote).foregroundStyle(.red).padding(.bottom, 8)
+        }
+    }
+
+    private func choices(_ title: String, count: Int, @ViewBuilder content: () -> some View) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                 : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            label(title)
+            optionGrid(count: count, content: content)
+        }
+    }
+
+    private func optionGrid(count: Int, @ViewBuilder content: () -> some View) -> some View {
+        let columns = typeSize.isAccessibilitySize ? 1 : min(4, count)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns),
+                  spacing: 4, content: content)
+            .padding(.vertical, 5)
     }
 }

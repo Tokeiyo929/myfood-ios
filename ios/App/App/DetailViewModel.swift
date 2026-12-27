@@ -12,6 +12,26 @@ final class DetailViewModel {
     private var imageTarget: Int?
     private var loadGeneration = 0
 
+    enum Page: String, CaseIterable {
+        case basic = "基本信息", taste = "口味评论", ingredients = "原料营养"
+    }
+
+    enum Field: Hashable {
+        case name, brand, original, discount, weight, origin, manufacturer, companions
+        case preference, comment, ingredient, amount
+
+        var page: Page {
+            switch self {
+            case .comment: return .taste
+            case .ingredient, .amount: return .ingredients
+            default: return .basic
+            }
+        }
+    }
+
+    var page: Page = .basic
+    var showCategoryPicker = false
+
     // 表单态
     var name = ""
     var brandName = ""
@@ -27,8 +47,6 @@ final class DetailViewModel {
     var weightG = ""
     var companions = ""
     var selectedCategory = ""
-    var categorySearch = ""
-    var categorySuggestions: [String] = []
     var ingredients: [[String: Any]] = []
     var ingredientSearch = ""
     var ingredientAmount = ""
@@ -56,15 +74,12 @@ final class DetailViewModel {
 
     enum CameraMode { case replace, ocr }
 
-    var canSave: Bool { loaded && !saving && currentPref != nil }
-    var worthDisplay: (yes: Bool, no: Bool) { (worthIt == "yes", worthIt == "no") }
-
     private var voiceBase = ""
     let voice = VoiceManager()
     private var draft = CommentDraft()
     private var savedForm: [String: Any] = [:]
 
-    // 仅在加载、保存和尝试切换时比较表单，不在每一帧或每次键入时序列化。
+    // 与最近一次保存的表单逐项比较，恢复原值后允许直接返回。
     private var formValues: [String: Any] {
         [
             "name": name, "brand": brandName, "origin": originCountry, "manufacturer": manufacturer,
@@ -168,8 +183,6 @@ final class DetailViewModel {
         ingredients = DecoratedRecord.ingredients(from: f["ingredients"])
         draft = CommentDraft(comments: f["comment"] as? [String] ?? [])
         commentInput = ""
-        categorySearch = ""
-        categorySuggestions = []
         ingredientSearch = ""
         ingredientAmount = ""
         if let c = AppConfig.shared {
@@ -228,33 +241,53 @@ final class DetailViewModel {
         fill(record)
     }
 
-    func onCategorySearch(_ q: String) {
-        categorySearch = q
-        let selected = selectedCategory
-        categorySuggestions = q.isEmpty ? [] : allCategories.filter { $0 != selected && $0.lowercased().contains(q.lowercased()) }.prefix(8).map { $0 }
-    }
-
-    func pickCategory(_ name: String) {
-        selectedCategory = name
-        categorySearch = ""
-        categorySuggestions = []
+    func matchingCategories(_ query: String) -> [String] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? allCategories : allCategories.filter { $0.localizedCaseInsensitiveContains(key) }
     }
 
     var ingredientPreview: (name: String, amount: String)? {
-        let n = ingredientSearch.trimmingCharacters(in: .whitespaces)
+        let n = ingredientSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return nil }
         return (n, ingredientAmount)
     }
 
-    func confirmIngredient() {
-        guard let p = ingredientPreview else { return }
-        let raw = p.amount.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty { doConfirmIngredient(named: p.name, amount: nil); return }
+    private func numericText(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+            .replacingOccurrences(of: "，", with: ".")
+    }
+
+    typealias Issue = (field: Field, message: String)
+
+    var ingredientIssue: Issue? {
+        let raw = numericText(ingredientAmount)
+        guard !raw.isEmpty else { return nil }
+        guard ingredientPreview != nil else { return (.ingredient, "请填写原料名称") }
         guard let amount = Double(raw), amount.isFinite, (0...100).contains(amount) else {
-            toast = "原料含量应在 0% 到 100% 之间"
-            return
+            return (.amount, "原料含量应在 0% 到 100% 之间")
         }
-        doConfirmIngredient(named: p.name, amount: NSNumber(value: amount))
+        return nil
+    }
+
+    var validationIssue: Issue? {
+        for (field, text, message) in [(Field.original, priceOrig, "原价无效"),
+                                       (.discount, priceDisc, "折扣价无效"), (.weight, weightG, "克重无效")] {
+            let raw = numericText(text)
+            if raw.isEmpty { continue }
+            guard let value = Double(raw), value.isFinite, value >= 0 else { return (field, message) }
+        }
+        guard currentPref != nil else { return (.preference, "请选择口味偏好") }
+        return ingredientIssue
+    }
+
+    func confirmIngredient() {
+        if let issue = ingredientIssue { toast = issue.message; return }
+        guard let item = ingredientPreview else { return }
+        let amount = Double(numericText(item.amount)).map { NSNumber(value: $0) }
+        doConfirmIngredient(named: item.name, amount: amount)
+        ingredientSearch = ""
+        ingredientAmount = ""
     }
 
     func doConfirmIngredient(named n: String, amount: NSNumber?) {
@@ -267,8 +300,6 @@ final class DetailViewModel {
         var item: [String: Any] = ["name": n]
         if let amount { item["amount"] = amount }
         ingredients.append(item)
-        ingredientSearch = ""
-        ingredientAmount = ""
         let id = recordId
         Task {
             do {
@@ -301,6 +332,12 @@ final class DetailViewModel {
         draft.editingIndex = idx
     }
 
+    func cancelCommentEdit() {
+        voice.cancel()
+        draft.editingIndex = nil
+        commentInput = ""
+    }
+
     func deleteComment(_ idx: Int) {
         guard comments.indices.contains(idx) else { return }
         let deletingEdited = editingCommentIndex == idx
@@ -313,8 +350,10 @@ final class DetailViewModel {
 
     // MARK: - 保存（镜像服务端 PATCH 语义；断网入队+乐观更新）
 
-    func saveDetail() {
-        guard canSave, let f = stripRecords.first(where: { ($0["id"] as? Int) == recordId }), let c = AppConfig.shared else { return }
+    func saveDetail(onSaved: (() -> Void)? = nil) {
+        guard loaded, !saving else { return }
+        if let issue = validationIssue { page = issue.field.page; toast = issue.message; return }
+        guard let f = stripRecords.first(where: { ($0["id"] as? Int) == recordId }), let c = AppConfig.shared else { return }
         guard let preference = currentPref?.value else { toast = "请选择有效偏好"; return }
         let text = commentInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let newComments: [String]
@@ -323,27 +362,17 @@ final class DetailViewModel {
 
         let flavors: [[String: Any]] = c.flavors.map { ["name": $0, "level": flavorLevels[$0]!] }
         var price: Any = NSNull()
-        let o = priceOrig.trimmingCharacters(in: .whitespaces)
-        let dsc = priceDisc.trimmingCharacters(in: .whitespaces)
+        let o = numericText(priceOrig)
+        let dsc = numericText(priceDisc)
         if !o.isEmpty || !dsc.isEmpty {
-            var orig: Any = NSNull()
-            var disc: Any = NSNull()
-            // 字符串上行：worker Number() 归一，杜绝 Double 过 JSONSerialization 的二进制长尾
-            if !o.isEmpty {
-                guard let ov = Double(o), ov.isFinite, ov >= 0 else { toast = "价格无效"; return }
-                orig = o
-            }
-            if !dsc.isEmpty {
-                guard let dv = Double(dsc), dv.isFinite, dv >= 0 else { toast = "价格无效"; return }
-                disc = dsc
-            }
+            // 字符串上行，避免 JSON 数值出现浮点尾差。
+            let orig: Any = o.isEmpty ? NSNull() : o
+            let disc: Any = dsc.isEmpty ? NSNull() : dsc
             price = [orig, disc]
         }
-        // 克重：非空须可解析为数字（镜像价格校验风格）；空串=清除
-        let wg = weightG.trimmingCharacters(in: .whitespaces)
-        if !wg.isEmpty {
-            guard let value = Double(wg), value.isFinite, value >= 0 else { toast = "克重无效"; return }
-        }
+        let wg = numericText(weightG)
+        // 原料栏允许连续添加，最后一行即使没按加号也随表单提交。
+        if ingredientPreview != nil { confirmIngredient() }
         // 营养标记按枚举声明序输出，保证快照 diff 与服务端存储顺序稳定
         let flags = NutritionFlag.allCases.map(\.rawValue).filter { nutritionFlags.contains($0) }
         var fields: [String: Any] = [
@@ -374,7 +403,11 @@ final class DetailViewModel {
         voice.cancel()
         saving = true
         Task {
-            defer { saving = false }
+            var saved = false
+            defer {
+                saving = false
+                if saved { onSaved?() }
+            }
             // 本地未同步记录：不发网络请求，直接入队（create 同步成功后自动改写为服务端 id）
             if id < 0 || OfflineStore.hasPendingWrite(id: id) {
                 guard let patch = OfflineStore.pendingPatch(for: f, fields: fields) else {
@@ -384,6 +417,7 @@ final class DetailViewModel {
                 let uuid = OfflineStore.enqueue(patch)
                 SyncLog.append(kind: "patch", target: name, status: "pending", linkUUID: uuid)
                 applyLocalSave(fields, base: f, newComments: newComments)
+                saved = true
                 toast = "已离线保存，联网后自动同步"
                 return
             }
@@ -392,6 +426,7 @@ final class DetailViewModel {
                 SyncDiff.snapshotPatchFood(id: id, fields: fields) // 已推内容并入快照，防误报"远端更新"
                 SyncLog.append(kind: "patch", target: name, status: "synced")
                 applyLocalSave(fields, base: f, newComments: newComments)
+                saved = true
                 toast = "保存成功"
             } catch {
                 guard isNetworkError(error) else {
@@ -403,6 +438,7 @@ final class DetailViewModel {
                 let uuid = OfflineStore.enqueue(.patch(serverId: id, fields: fields))
                 SyncLog.append(kind: "patch", target: name, status: "pending", linkUUID: uuid)
                 applyLocalSave(fields, base: f, newComments: newComments)
+                saved = true
                 toast = "已离线保存，联网后自动同步"
             }
         }
@@ -410,6 +446,11 @@ final class DetailViewModel {
 
     // 保存后的本地应用（在线/离线共用）：刷新表单态 + 横条 + 磁盘缓存
     private func applyLocalSave(_ fields: [String: Any], base f: [String: Any], newComments: [String]) {
+        priceOrig = numericText(priceOrig)
+        priceDisc = numericText(priceDisc)
+        weightG = numericText(weightG)
+        ingredientSearch = ""
+        ingredientAmount = ""
         draft = CommentDraft(comments: newComments)
         commentInput = ""
         savedForm = formValues
@@ -637,7 +678,7 @@ final class DetailViewModel {
         recording = false
     }
 
-    // MARK: - 偏好（偏好条拖动回调）
+    // MARK: - 偏好与口味
 
     func setPrefLevel(_ level: Int) {
         guard let c = AppConfig.shared, !c.preferences.isEmpty else { return }

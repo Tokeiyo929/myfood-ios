@@ -110,6 +110,7 @@ enum TestFixture {
                                      ["name": "新疆大盘鸡", "parentcategories": "新疆维吾尔自治区"],
                                      ["name": "苏式面点", "parentcategories": "江苏省"]]])
         }
+        if url.path == "/api/ingredients", method == "POST" { return (200, ["ok": true]) }
         // multipart 上传不做 JSON 解析，直接返回固定路径
         if url.path == "/api/upload", method == "POST" { return (200, ["path": "myfood/smoke-test.jpg", "metadata": [:]]) }
         if url.path == "/api/foods", method == "GET" {

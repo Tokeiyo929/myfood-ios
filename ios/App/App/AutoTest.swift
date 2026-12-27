@@ -230,8 +230,39 @@ enum AutoTest {
         let ingredientCount = detail.ingredients.count
         detail.confirmIngredient()
         check(detail.ingredients.count == ingredientCount, "拒绝超出百分比的原料含量")
+        var didLeave = false
+        detail.saveDetail { didLeave = true }
+        check(!didLeave && !detail.saving && detail.page == .ingredients && detail.validationIssue?.field == .amount,
+              "保存并切换先定位原料含量错误")
         detail.ingredientSearch = ""
-        detail.ingredientAmount = ""
+        check(detail.validationIssue?.field == .ingredient, "只填百分比时提醒填写原料名称")
+        detail.ingredientSearch = "海盐"
+        detail.ingredientAmount = "0.5"
+        detail.priceDisc = "-3"
+        detail.saveDetail { didLeave = true }
+        check(!didLeave && detail.page == .basic && detail.validationIssue?.field == .discount,
+              "跨区校验定位折扣价，保留原料")
+        detail.priceDisc = "9,8"
+        detail.commentInput = "新评论"
+        detail.saveDetail { didLeave = !detail.saving && !detail.hasUnsavedChanges }
+        try await waitUntil { !detail.saving }
+        let combined = try await API.getFoodById(80)
+        let lastIngredient = (combined["ingredients"] as? [[String: Any]])?.last
+        check(didLeave && lastIngredient?["name"] as? String == "海盐" && lastIngredient?["amount"] as? Double == 0.5
+              && (combined["comment"] as? [String])?.last == "新评论" && detail.priceDisc == "9.8",
+              "保存并切换提交未点加号的原料和评论，兼容逗号小数")
+        detail.ingredientSearch = "海盐"
+        detail.ingredientAmount = "2"
+        detail.confirmIngredient()
+        check(detail.ingredients.count == ingredientCount + 1 && detail.ingredientSearch.isEmpty
+              && detail.ingredientAmount.isEmpty, "重复原料仅更新含量并清空输入")
+        check(detail.matchingCategories(" 火锅 ") == ["四川火锅"], "类别列表支持搜索")
+        didLeave = false
+        FixtureProtocol.handler = { _ in (400, ["error": "保存失败"]) }
+        detail.saveDetail { didLeave = true }
+        try await waitUntil { !detail.saving }
+        check(!didLeave && detail.hasUnsavedChanges && detail.toast == "保存失败", "保存失败留下草稿并阻止离开")
+        FixtureProtocol.handler = TestFixture.respond
         let image = await RemoteImageModel.shared.load(API.imageUrl("myfood/regression.png"))
         check(image != nil, "图片通过 fixture 会话加载和解码")
         let ocr = OCRViewModel(image: UIImage())
