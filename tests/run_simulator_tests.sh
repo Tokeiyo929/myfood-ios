@@ -20,13 +20,24 @@ cleanup() {
   cp "$directory"/*.txt "$mode/" 2>/dev/null || true
 }
 trap cleanup EXIT
+if [ "$mode" = smoke ]; then
+  checker="$directory/check-screenshot"
+  swiftc "$(dirname "$0")/CheckScreenshot.swift" -o "$checker"
+fi
 xcrun simctl terminate "$udid" com.tokeiyo929.myfood 2>/dev/null || true
 xcrun simctl launch --console "$udid" com.tokeiyo929.myfood "$argument" > "$mode-console.txt" 2>&1 &
 pid=$!
 for ((second=0; second<180; second++)); do
   for name in $names; do
     if [ -f "$directory/now-$name" ] && [ ! -f "$directory/ack-$name" ]; then
-      xcrun simctl io "$udid" screenshot "$mode/$name.png"
+      for attempt in 1 2 3; do
+        if xcrun simctl io "$udid" screenshot "$mode/$name.png" && "$checker" "$mode/$name.png"; then
+          break
+        fi
+        echo "Invalid screenshot $name (attempt $attempt)" >&2
+        if [ "$attempt" = 3 ]; then exit 1; fi
+        sleep 1
+      done
       : > "$directory/ack-$name"
     fi
   done
