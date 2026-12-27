@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @State private var model = SettingsViewModel()
+    @State private var confirmLogout = false
 
     var body: some View {
         ScrollView {
@@ -9,6 +10,15 @@ struct SettingsView: View {
                 syncCard
                 logCard
                 versionCard
+                Button("退出登录", role: .destructive) { confirmLogout = true }
+                    .confirmationDialog("退出后需重新验证手机号。本机待同步记录会保留。", isPresented: $confirmLogout, titleVisibility: .visible) {
+                        Button("退出登录", role: .destructive) {
+                            Task {
+                                _ = try? await API.request("/auth/logout", method: "POST", body: [:])
+                                OwnerSession.clear()
+                            }
+                        }
+                    }
                 Spacer()
             }
             .padding(20)

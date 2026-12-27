@@ -20,7 +20,7 @@ cd ios/App
 xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 ```
 
-推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访并上传 15 张模拟器截图。全部通过才发布未签名 IPA 并清理旧版。登录有仓库读取权限的 GitHub 账号后，从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
+推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访并上传 16 张模拟器截图。全部通过才发布未签名 IPA 并清理旧版。从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
 
 ## 测试
 
@@ -69,6 +69,10 @@ python3 tests/backend_api_test.py http://localhost:8787
 ## 交互和同步
 
 历史、详情、地图和设置各自的 ViewModel 负责请求和页面状态。拍照封装在 PhotoCapture，文字识别在 OCRPanelView，地图投影和命中测试在 FoodMapGeometry。详情每次入栈新建表单，横条换图绑定长按的记录。OCR 用「填入所选」提交一次，「完成」关闭面板。
+
+### 机主登录
+
+首次使用输入中国大陆机主手机号和六位短信验证码，凭证只保存在本机钥匙串。验证码 5 分钟内有效，发送间隔至少 60 秒。设置中可以退出登录。未登录时不启动同步，重新登录后继续处理离线队列。老版本没有登录功能，后端启用验证后需安装新版。
 
 ### 编辑一条记录
 

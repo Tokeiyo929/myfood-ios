@@ -8,12 +8,12 @@ struct MyFoodApp: App {
     // 单例注入：SmokeTour/AutoTest 驱动 AppModel.shared，必须与 UI 用同一个实例
     @State private var app = AppModel.shared
 
+    @State private var unlocked = AutoTest.enabled || (!SmokeTour.enabled && OwnerSession.read() != nil)
+
     init() {
         #if DEBUG
         if AutoTest.enabled || SmokeTour.enabled {
             TestFixture.install() // 测试会话：fixture 服务端，不走离线同步
-        } else {
-            Self.startSync()
         }
         // 清刷新标记必须在一切 SwiftUI task 之前：autoTest 进程里首帧列表/地图的
         // .task 与 RootView.task 竞争主 actor，若仍挂 needsRefresh 会随时乱入
@@ -22,15 +22,13 @@ struct MyFoodApp: App {
             AppModel.shared.history.needsRefresh = false
             AppModel.shared.foodMap.needsRefresh = false
         }
-        #else
-        Self.startSync()
         #endif
+        if !AutoTest.enabled && !SmokeTour.enabled { NetworkMonitor.shared.start() }
     }
 
     // 离线同步：启动/恢复联网时先静默拉取远端存暂存（git fetch，失败静默），
     // 再排空队列自动补传——冲突记录的队列项跳过，留给手动同步解决冲突后推送
     static func startSync() {
-        NetworkMonitor.shared.start()
         NetworkMonitor.shared.onReconnect = { syncWhenOnline() }
         syncWhenOnline()
     }
@@ -42,12 +40,23 @@ struct MyFoodApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(app)
-                .task {
-                    SmokeTour.start() // CI 冒烟巡访（仅 -autoSmoke 时生效，内部有防重入）
-                    AutoTest.start() // CI 自测（仅 -autoTest 时生效，内部有防重入）
+            Group {
+                if unlocked || (SmokeTour.enabled && app.smokeUnlocked) {
+                    RootView()
+                        .environment(app)
+                        .task {
+                            if !AutoTest.enabled && !SmokeTour.enabled { Self.startSync() }
+                            AutoTest.start()
+                        }
+                } else {
+                    OwnerLoginView { unlocked = true }
                 }
+            }
+            .task { SmokeTour.start() }
+            .onReceive(NotificationCenter.default.publisher(for: OwnerSession.expired)) { _ in
+                NetworkMonitor.shared.onReconnect = nil
+                unlocked = false
+            }
         }
     }
 }
@@ -90,6 +99,7 @@ enum AppTab: Hashable {
 final class AppModel {
     static let shared = AppModel()
 
+    var smokeUnlocked = false
     var tab: AppTab = .history
     var historyPath: [Int] = [] {
         didSet {
@@ -103,4 +113,97 @@ final class AppModel {
     let history = HistoryViewModel()
     private(set) var detail = DetailViewModel()
     let foodMap = FoodMapViewModel()
+}
+
+struct OwnerLoginView: View {
+    let onLogin: () -> Void
+    @State private var phone = ""
+    @State private var code = ""
+    @State private var sending = false
+    @State private var retryAt = Date.distantPast
+    @State private var message = ""
+    @FocusState private var focus: Input?
+    private enum Input { case phone, code }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("觅食记").font(.largeTitle.bold())
+                Text("使用机主手机号登录，查看和同步你的记录。")
+                    .foregroundStyle(.secondary)
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Text("+86").foregroundStyle(.secondary)
+                        TextField("手机号", text: $phone)
+                            .textContentType(.telephoneNumber)
+                            .keyboardType(.phonePad)
+                            .focused($focus, equals: .phone)
+                            .onChange(of: phone) { _, _ in code = ""; message = "" }
+                    }
+                    .frame(minHeight: 56)
+                    Divider()
+                    HStack {
+                        TextField("6 位验证码", text: $code)
+                            .textContentType(.oneTimeCode)
+                            .keyboardType(.numberPad)
+                            .focused($focus, equals: .code)
+                            .onChange(of: code) { _, text in
+                                code = String(text.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                            }
+                        TimelineView(.periodic(from: .now, by: 1)) { time in
+                            let remaining = Int(ceil(retryAt.timeIntervalSince(time.date)))
+                            Button(remaining > 0 ? "\(remaining) 秒后重发" : "获取验证码") {
+                                submit(verify: false)
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .disabled(phone.isEmpty || remaining > 0)
+                        }
+                    }
+                    .frame(minHeight: 56)
+                }
+                .padding(.horizontal, 16)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                Button { submit(verify: true) } label: {
+                    HStack {
+                        if sending { ProgressView().tint(.white) }
+                        Text("登录").fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(phone.isEmpty || code.count != 6)
+            }
+            .disabled(sending)
+            .frame(maxWidth: 460)
+            .padding(24)
+            .padding(.top, 54)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(.systemGroupedBackground))
+        .tint(Theme.primary)
+    }
+
+    private func submit(verify: Bool) {
+        guard !sending else { return }
+        sending = true
+        message = ""
+        Task { @MainActor in
+            defer { sending = false }
+            do {
+                try await OwnerSession.login(phone: phone, code: verify ? code : nil)
+                if verify {
+                    focus = nil
+                    onLogin()
+                } else {
+                    retryAt = Date().addingTimeInterval(60)
+                    message = "验证码已发送，5 分钟内有效。"
+                    focus = .code
+                }
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
 }

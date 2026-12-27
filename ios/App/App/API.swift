@@ -30,10 +30,21 @@ enum API {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: b)
         }
+        if path != "/auth/send" && path != "/auth/verify" { OwnerSession.authorize(&req) }
         let (data, resp) = try await session.data(for: req)
+        OwnerSession.check(req, response: resp)
         guard let http = resp as? HTTPURLResponse else { throw APIError(message: "网络错误") }
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
+            if path.hasPrefix("/auth/") {
+                let message: String
+                switch http.statusCode {
+                case 429: message = "请求过于频繁，请在 \(obj?["retryAfter"] as? Int ?? 60) 秒后重试"
+                case 400, 401: message = path == "/auth/send" ? "请确认机主手机号" : "验证码有误或已过期"
+                default: message = "登录服务暂时不可用，请稍后重试"
+                }
+                throw APIError(message: message, statusCode: http.statusCode)
+            }
             throw APIError(message: (obj?["error"] as? String) ?? "HTTP \(http.statusCode)", statusCode: http.statusCode)
         }
         guard let obj else { throw APIError(message: "服务器返回的数据格式无效") }
@@ -54,7 +65,9 @@ enum API {
         body.append(jpegData)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
+        OwnerSession.authorize(&req)
         let (data, resp) = try await session.data(for: req)
+        OwnerSession.check(req, response: resp)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (resp as? HTTPURLResponse)?.statusCode
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -121,4 +134,84 @@ enum API {
     }
     static func updateFoodDetails(_ id: Int, fields: [String: Any]) async throws -> [String: Any] { try await request("/api/foods/\(id)", method: "PATCH", body: ["fields": fields]) }
     static func deleteFood(_ id: Int) async throws -> [String: Any] { try await request("/api/foods/\(id)", method: "DELETE") }
+}
+
+import Security
+
+// 仅向本应用的后端发送凭证。钥匙串与离线记录分开存放。
+enum OwnerSession {
+    static let expired = Notification.Name("owner.sessionExpired")
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "app") + ".owner",
+         kSecAttrAccount as String: "sms"]
+    }
+
+    static func read() -> String? {
+        var attributes = query
+        attributes[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(attributes as CFDictionary, &value) == errSecSuccess,
+              let data = value as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ token: String) throws {
+        guard token.utf8.count == 64, token.allSatisfy({ $0.isHexDigit }) else {
+            throw LoginError("登录响应无效，请重试")
+        }
+        let values: [String: Any] = [
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(values) { _, new in new } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw LoginError("无法保存登录状态，请重试") }
+    }
+
+    static func clear() {
+        SecItemDelete(query as CFDictionary)
+        NotificationCenter.default.post(name: expired, object: nil)
+    }
+
+    static func authorize(_ req: inout URLRequest) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-autoTest") || ProcessInfo.processInfo.arguments.contains("-autoSmoke") { return }
+        #endif
+        if let token = read() { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+    }
+
+    static func check(_ req: URLRequest, response: URLResponse) {
+        guard (response as? HTTPURLResponse)?.statusCode == 401,
+              let sent = req.value(forHTTPHeaderField: "Authorization") else { return }
+        DispatchQueue.main.async {
+            // 忽略上一个会话晚到的失败响应。
+            if let current = read(), sent == "Bearer " + current { clear() }
+        }
+    }
+
+    struct LoginError: LocalizedError {
+        let message: String
+        init(_ message: String) { self.message = message }
+        var errorDescription: String? { message }
+    }
+
+    static func login(phone: String, code: String?) async throws {
+        let digits = phone.filter { !$0.isWhitespace && $0 != "-" }
+        let mobile = digits.hasPrefix("+86") ? String(digits.dropFirst(3)) : digits
+        guard mobile.range(of: "^1[3-9][0-9]{9}$", options: .regularExpression) != nil else {
+            throw LoginError("请输入 11 位手机号")
+        }
+        var payload = ["phone": "+86" + mobile]
+        if let code { payload["code"] = code }
+        let path = code == nil ? "/auth/send" : "/auth/verify"
+        let result = try await API.request(path, method: "POST", body: payload)
+        guard result["ok"] as? Bool == true else { throw LoginError("登录服务暂时不可用") }
+        if code != nil {
+            guard let token = result["token"] as? String else { throw LoginError("未收到登录凭证") }
+            try save(token)
+        }
+    }
 }

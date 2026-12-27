@@ -167,6 +167,18 @@ enum AutoTest {
         let detail = DetailViewModel()
         detail.open(recordId: 80)
         await detail.loadAll()
+        let requestsBefore = TestFixture.requests.count
+        do {
+            try await OwnerSession.login(phone: "123", code: nil)
+            check(false, "无效手机号不应发送")
+        } catch { check(TestFixture.requests.count == requestsBefore, "无效手机号不调用短信服务") }
+        do {
+            try await OwnerSession.login(phone: "13900000000", code: "000000")
+            check(false, "过期验证码不能解锁")
+        } catch {
+            check((error as? APIError)?.statusCode == 401 && TestFixture.requests.last?.url?.path == "/auth/verify",
+                  "模拟机主验证码失效不会进入已登录态")
+        }
         check(detail.comments == ["A", "B", "C"], "详情加载评论与草稿一致")
         check(!detail.hasUnsavedChanges, "刚加载的详情没有未保存修改")
         detail.editComment(1)

@@ -102,6 +102,9 @@ enum TestFixture {
             return (200, Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAIklEQVR4nGPUz/ZnIAUwkaSaYVQDcYCJSHVwMKqBGECyBgD7zAEJ8UHNGgAAAABJRU5ErkJggg==")!)
         }
         requests.append(request)
+        if url.path == "/auth/send" || url.path == "/auth/verify" {
+            return (401, ["ok": false])
+        }
         if url.path == "/api/config" { return (200, config) }
         if url.path == "/api/categories" {
             return (200, ["items": [["name": "北京烤鸭", "parentcategories": "北京市"],

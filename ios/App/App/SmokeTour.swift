@@ -33,6 +33,9 @@ enum SmokeTour {
     @MainActor
     private static func tour() async throws {
         let app = AppModel.shared
+        try await Task.sleep(for: .milliseconds(700))
+        try await shot("00-login")
+        app.smokeUnlocked = true
         // 01 历史
         app.tab = .history
         try await waitUntil("历史加载") { app.history.loaded }
