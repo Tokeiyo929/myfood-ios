@@ -18,7 +18,6 @@ struct DetailView: View {
     private var vm: DetailViewModel { app.detail }
     private var tint: Color { scheme == .dark ? Color.mint : Theme.primary }
 
-
     var body: some View {
         @Bindable var vm = app.detail
         let dirty = vm.hasUnsavedChanges
@@ -359,7 +358,7 @@ struct DetailView: View {
     @ViewBuilder private var ingredients: some View {
         @Bindable var vm = app.detail
         group("新鲜度", accessory: { Text("选填").foregroundStyle(.secondary) }) {
-            optionGrid(count: 4) {
+            optionRow(count: 4) {
                 ForEach(FoodFreshness.allCases) { item in
                     DetailChoice(label: item.label, selected: vm.freshness == item.rawValue) {
                         vm.freshness = vm.freshness == item.rawValue ? "" : item.rawValue
@@ -368,7 +367,7 @@ struct DetailView: View {
             }
         }
         group("营养标记", accessory: { Text("可多选").foregroundStyle(.secondary) }) {
-            optionGrid(count: 3) {
+            optionRow(count: 3) {
                 ForEach(NutritionFlag.allCases) { item in
                     let selected = vm.nutritionFlags.contains(item.rawValue)
                     DetailChoice(label: item.label, selected: selected, color: item.isGood ? Theme.primary : Theme.bad) {
@@ -485,15 +484,16 @@ struct DetailView: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                                                  : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            label(title)
-            optionGrid(count: count, content: content)
+            label(title).fixedSize(horizontal: true, vertical: false)
+            optionRow(count: count, content: content)
         }
     }
 
-    private func optionGrid(count: Int, @ViewBuilder content: () -> some View) -> some View {
-        let columns = typeSize.isAccessibilitySize ? 1 : min(4, count)
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns),
-                  spacing: 4, content: content)
+    private func optionRow(count: Int, @ViewBuilder content: () -> some View) -> some View {
+        let layout = typeSize.isAccessibilitySize || count > 4
+            ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        return layout { content() }
+            .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
     }
 }

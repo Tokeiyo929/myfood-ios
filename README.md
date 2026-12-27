@@ -20,7 +20,7 @@ cd ios/App
 xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 ```
 
-推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访 12 个页面并上传截图。全部通过才发布未签名 IPA 并清理旧版。登录有仓库读取权限的 GitHub 账号后，从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
+推送到 `master` 的改动涉及 `ios/`、`tests/` 或 `build-ios.yml` 时，Actions 构建设备版和模拟器版，运行隔离回归与进程内自测，巡访并上传 15 张模拟器截图。全部通过才发布未签名 IPA 并清理旧版。登录有仓库读取权限的 GitHub 账号后，从 [Releases](https://github.com/Tokeiyo929/myfood-ios/releases/latest) 下载，再用 Sideloadly 重签安装。其他分支可通过 `workflow_dispatch` 验证，产物仅上传 artifact。
 
 ## 测试
 
@@ -33,7 +33,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 bash tests/test_simulator_runner.sh
 ```
 
-Debug App 的 `-autoTest` 验证 API 编解码、配置、评论草稿、新鲜度单选/清空、离线重放和真实页面模型；`-autoSmoke` 打开历史、详情、OCR、快速建档、两张美食地图、省份面板、排名、设置、时令水果、新上市筛选和水果详情。runner 通过 marker/ack 握手截图。API 和远端图片共用可注入的 URLSession；fixture 未实现的请求直接失败，不访问正式服务。Release 不启用测试参数。首次授权、真实相机/语音、照片定位仍需设备验证。
+Debug App 的 `-autoTest` 验证 API 编解码、配置、评论与原料合并保存、跨区校验、保存失败保留草稿、新鲜度单选/清空、离线重放和真实页面模型；`-autoSmoke` 打开历史、详情的三个分区与类别选择页、OCR、快速建档、两张美食地图、省份面板、排名、设置、时令水果、新上市筛选和水果详情。runner 通过 marker/ack 握手截图。API 和远端图片共用可注入的 URLSession；fixture 未实现的请求直接失败，不访问正式服务。Release 不启用测试参数。首次授权、真实相机/语音、照片定位仍需设备验证。
 
 `tests/backend_api_test.py` 为独立后端集成测试，会创建并删除临时记录，必须显式提供测试服务地址：
 
@@ -69,6 +69,13 @@ python3 tests/backend_api_test.py http://localhost:8787
 ## 交互和同步
 
 历史、详情、地图和设置各自的 ViewModel 负责请求和页面状态。拍照封装在 PhotoCapture，文字识别在 OCRPanelView，地图投影和命中测试在 FoodMapGeometry。详情每次入栈新建表单，横条换图绑定长按的记录。OCR 用「填入所选」提交一次，「完成」关闭面板。
+
+### 编辑一条记录
+
+- 「基本信息」可直接选类别和偏好，点「产地与制造商」展开低频字段。键盘上方的上下箭头按当前可见字段跳转。
+- 「口味评论」用滑杆分别调整各项口味，点已有评论可编辑。长按话筒输入，取消编辑会恢复原评论。
+- 「原料营养」可选新鲜度和多项营养标记。连续填写多种原料时点「添加下一项」，最后一项会随右上角的「保存」一并提交。
+- 三个分区共用一份草稿。切换记录或返回前可以选择保存、放弃或继续编辑。校验不通过会定位到对应分区，服务端拒绝保存时保留草稿。更换照片仍单独生效。
 
 自动同步先取完整远端列表，成功后才重放非冲突项。未发生推送时复用这次拉取。分页与整表刷新均保留待上传的本地编辑并过滤待删记录。手动同步不再清空全局图片缓存，新上传的图片按不同对象路径取图。
 

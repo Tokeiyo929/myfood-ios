@@ -108,8 +108,8 @@ enum SmokeTour {
     }
 
     @MainActor
-    private static func waitUntil(_ name: String, condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(40)
+    private static func waitUntil(_ name: String, timeout: TimeInterval = 40, condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             guard Date() < deadline else { throw APIError(message: "\(name)超时") }
             try await Task.sleep(for: .milliseconds(100))
@@ -122,7 +122,8 @@ enum SmokeTour {
         await Task.yield()
         try "1".write(to: dir.appendingPathComponent("now-\(name)"), atomically: true, encoding: .utf8)
         do {
-            try await waitUntil("截图\(name)") { FileManager.default.fileExists(atPath: dir.appendingPathComponent("ack-\(name)").path) }
+            // 冷启动的模拟器执行 simctl io 可能超过 40 秒，页面加载仍使用原超时。
+            try await waitUntil("截图\(name)", timeout: 120) { FileManager.default.fileExists(atPath: dir.appendingPathComponent("ack-\(name)").path) }
         } catch {
             // 现场证据：ack 未出现时转储目录内容与探测结果
             let ackExists = FileManager.default.fileExists(atPath: dir.appendingPathComponent("ack-\(name)").path)

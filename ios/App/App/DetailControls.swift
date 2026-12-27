@@ -102,7 +102,7 @@ struct DetailCategoryPicker: View {
                 ForEach(matches, id: \.self) { category in
                     Button { select(category) } label: {
                         HStack {
-                            Text(category).foregroundStyle(.primary)
+                            Text(category).foregroundStyle(Color(uiColor: .label))
                             Spacer()
                             if category == vm.selectedCategory { Image(systemName: "checkmark") }
                         }
@@ -139,9 +139,11 @@ struct DetailChoice: View {
         Button(action: action) {
             Text(label)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(selected ? Color.white : .primary)
                 .padding(.horizontal, 5)
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 36)
                 .background(selected ? color : Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 9))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
