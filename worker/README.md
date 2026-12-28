@@ -35,6 +35,7 @@ Cloudflare Workers Builds 关联仓库 `Tokeiyo929/myfood-ios`。生产分支为
 
 - `DATABASE_URL`：Neon 连接。
 - `COS_SECRET_ID` / `COS_SECRET_KEY`：图片签名、上传、列表与删除。
+- `JOURNAL_PUBLISH_TOKEN` 仅供手帖发布工具以 Bearer 请求 `POST /api/journal/media/<sha256>.<扩展名>`，获得短期 COS 上传和校验地址。手帖应用使用 journal 会话请求同一路径的 GET 获取下载地址。文件保存在独立的 `journal/` 前缀，美食照片清理不处理该目录。
 - `GITHUB_TOKEN`：公开仓库可匿名读取最新 Release。细粒度令牌只需授予 `Tokeiyo929/myfood-ios` 的 Contents 读取权限。该令牌仅供后端检查版本。
 - `CLEANUP_TOKEN`：手动清理需匹配 `X-Cleanup-Token`；未配置时拒绝调用。
 - `PLAYLIST_BACKUP_TOKEN` 仅用于旧版设备播放次数同步，客户端通过 `X-Backup-Token` 提交。未配置时返回 401。

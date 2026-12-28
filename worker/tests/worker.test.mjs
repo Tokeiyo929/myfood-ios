@@ -554,6 +554,37 @@ function verifyCosSignature(url, method, authorization) {
   return time.split(';').map(Number);
 }
 
+test('journal signs only immutable journal paths and keeps publisher and owner access separate', async () => {
+  const file = 'f'.repeat(64) + '.mp4';
+  const path = '/api/journal/media/' + file;
+  const journal = { 'X-Owner-App': 'journal', Authorization: journalSession };
+  assert.equal((await call(path)).status, 403);
+  assert.equal((await call(path, 'GET', undefined, { ...journal, Authorization: '' })).status, 401);
+  assert.equal((await call(path, 'POST', {}, journal)).status, 403);
+  assert.equal((await call(path, 'DELETE', undefined, journal)).status, 405);
+  const get = await call(path, 'GET', undefined, journal);
+  assert.equal(get.status, 200);
+  assert.equal(get.headers.get('cache-control'), 'no-store');
+  assert.equal(new URL(get.body.url).pathname, '/journal/' + file);
+  assert.equal(get.body.upload, undefined);
+  const [start, end] = verifyCosSignature(get.body.url, 'get');
+  assert.equal(end - start, 900);
+  const publisher = { Authorization: 'Bearer publisher-token' };
+  env.JOURNAL_PUBLISH_TOKEN = 'publisher-token';
+  try {
+    assert.equal((await call(path, 'POST', {}, journal)).status, 403);
+    for (const name of ['photo.jpg', 'myfood%2f' + file, file + '.js']) {
+      assert.equal((await call('/api/journal/media/' + name, 'POST', {}, publisher)).status, 400);
+    }
+    const put = await call(path, 'POST', {}, publisher);
+    assert.equal(put.status, 200);
+    assert.equal(new URL(put.body.upload).pathname, '/journal/' + file);
+    verifyCosSignature(put.body.upload, 'put');
+    verifyCosSignature(put.body.url, 'get');
+    assert.equal(queries.length, 0);
+  } finally { delete env.JOURNAL_PUBLISH_TOKEN; }
+});
+
 test('upload parses JPEG/HEIC EXIF and GPS, preserves COS signing and timeout', async () => {
   remote = (url, options) => {
     const [start, end] = verifyCosSignature(url, 'put', options.headers.Authorization);

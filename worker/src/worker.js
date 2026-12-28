@@ -163,8 +163,8 @@ const clampTz = (raw) => {
   return Math.max(-840, Math.min(840, Math.round(n)));
 };
 
-async function cosSignedUrl(env, key) {
-  const { host, authorization } = await cosAuthorization(env, "get", "/" + key, CONFIG.image.signed_url_expiry);
+async function cosSignedUrl(env, key, expiry = CONFIG.image.signed_url_expiry) {
+  const { host, authorization } = await cosAuthorization(env, "get", "/" + key, expiry);
   return `https://${host}/${encodeURI(key)}?${authorization}`;
 }
 
@@ -582,12 +582,32 @@ const selfAuthenticated = new Set([
   "/api/music/state", "/api/music/session", "/api/music/device-plays", "/api/cos-clean"
 ]);
 const trackPaths = new Set(["/api/tracks", "/api/tracks/days"]);
+const journalMediaPath = /^\/api\/journal\/media\/([a-f0-9]{64}\.(?:jpg|jpeg|png|webp|mp4))$/;
+
+// 发布工具直传 COS。仅允许签发 journal/ 下单个内容寻址对象的短期地址。
+async function journalMedia(request, env, path) {
+  const match = journalMediaPath.exec(path);
+  if (!match) return json({ error: "invalid media key" }, 400);
+  const key = "journal/" + match[1];
+  if (request.method === "POST") {
+    if (!env.JOURNAL_PUBLISH_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.JOURNAL_PUBLISH_TOKEN) {
+      return json({ error: "publisher required" }, 403);
+    }
+    const { host, authorization } = await cosAuthorization(env, "put", "/" + key, 900);
+    return json({ upload: `https://${host}/${key}?${authorization}`, url: await cosSignedUrl(env, key, 900) });
+  }
+  if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+  if (request.headers.get("X-Owner-App") !== "journal") return json({ error: "journal required" }, 403);
+  const blocked = await requireOwner(request, env, path);
+  if (blocked) return blocked;
+  return json({ url: await cosSignedUrl(env, key, 900) });
+}
 
 async function requireOwner(request, env, path) {
   const client = request.headers.get("X-Owner-App") || "food";
   const loginPath = ["/auth/send", "/auth/verify", "/auth/logout"].includes(path);
   if (client !== "food" && client !== "journal") return json({ error: "未知应用" }, 400);
-  if (client === "journal" && !loginPath && !trackPaths.has(path)) return json({ error: "无访问权限" }, 403);
+  if (client === "journal" && !loginPath && !trackPaths.has(path) && !journalMediaPath.test(path)) return json({ error: "无访问权限" }, 403);
   if (loginPath && request.method !== "POST") return json({ error: "仅支持 POST" }, 405);
   const auth = request.headers.get("Authorization") || "";
   if (!loginPath && !/^Bearer [a-f0-9]{64}$/.test(auth)) return json({ error: "请先登录" }, 401);
@@ -616,6 +636,7 @@ export default {
 
     try {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (path.startsWith("/api/journal/media/")) return await journalMedia(request, env, path);
       if (path === "/api/config") {
         return json({ pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors, freshness: CONFIG.freshness, nutritionFlags: CONFIG.nutritionFlags });
       }
