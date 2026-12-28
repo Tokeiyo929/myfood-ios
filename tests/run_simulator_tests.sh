@@ -3,7 +3,7 @@ set -euo pipefail
 udid=$1
 mode=$2
 case "$mode" in
-  smoke) argument=-autoSmoke; names="00-login 01-history 02-detail 02a-category 02b-taste 02c-ingredients 03-ocr 04-record 05-map-china 06-map-europe 07-province 07-rank 08-settings 09-seasonal 10-seasonal-starts 11-fruit-detail" ;;
+  smoke) argument=-autoSmoke; names="00-login 01-history 02-detail 02a-category 02b-taste 02c-ingredients 03-ocr 04-record 05-map-china 06-map-europe 07-province 07-rank 08a-syncing 08b-stopped 08-settings 09-seasonal 10-seasonal-starts 11-fruit-detail" ;;
   autotest) argument=-autoTest; names= ;;
   *) echo "Unknown test mode: $mode" >&2; exit 1 ;;
 esac

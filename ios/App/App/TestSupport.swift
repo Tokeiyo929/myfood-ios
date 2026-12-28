@@ -228,6 +228,21 @@ enum CoreRegression {
         TestFixture.install()
         let all = try await API.getAllFoods(limit: config.maxPageSize)
         report(all.count == 80 && TestFixture.requests.count == 2, "80条记录、服务端上限50完整分页")
+        FixtureProtocol.responseDelay = { $0.url?.query?.contains("page=2&") == true ? 0.15 : 0 }
+        var received: [Int] = []
+        let ordered = try await API.getAllFoods(limit: 10) { count, _ in received.append(count) }
+        report(ordered.compactMap { $0["id"] as? Int } == Array((1...80).reversed())
+               && received == Array(stride(from: 10, through: 80, by: 10)), "乱序返回的分页按原顺序组装并汇报进度")
+        FixtureProtocol.responseDelay = { _ in 0 }
+        for duplicate in [false, true] {
+            FixtureProtocol.handler = { request in
+                let first = request.url?.query?.contains("page=1&") == true
+                return (200, ["items": [["id": first || duplicate ? 1 : 2]], "total": first || duplicate ? 2 : 3] as [String: Any])
+            }
+            do { _ = try await API.getAllFoods(limit: 1); report(false, "分页不一致必须拒绝") }
+            catch { report(true, duplicate ? "分页重复不覆盖快照" : "分页总数变化不覆盖快照") }
+        }
+        FixtureProtocol.handler = TestFixture.respond
         let query = "蛋糕&today=1+?#中文"
         _ = try await API.getFoods(page: 1, limit: 10, search: query)
         let queryItems = URLComponents(url: TestFixture.requests.last!.url!, resolvingAgainstBaseURL: false)!.queryItems!
@@ -545,12 +560,73 @@ enum CoreRegression {
         await SyncEngine.automatic()
         report(OfflineStore.pendingCount() == 1, "无法取得新快照时不推送未比对的修改")
 
+        try await checkSyncRecovery(report: report)
+
         // 恢复 fixture 与缓存基线
         TestFixture.foods = diffFoodsBackup
         OfflineStore.wipeAll()
         FixtureProtocol.handler = TestFixture.respond
         AppConfig.shared = nil
         _ = try await AppConfig.load()
+    }
+
+    @MainActor
+    private static func checkSyncRecovery(report: (Bool, String) -> Void) async throws {
+        TestFixture.install()
+        OfflineStore.wipeAll()
+        defer {
+            SyncEngine.testTimeout = nil
+            FixtureProtocol.responseDelay = { _ in 0 }
+            FixtureProtocol.handler = TestFixture.respond
+        }
+        FixtureProtocol.responseDelay = { _ in 0.08 }
+        async let manual: Void = SyncEngine.synchronize(manual: true)
+        async let automatic: Void = SyncEngine.automatic()
+        _ = await (manual, automatic)
+        report(TestFixture.requests.filter { $0.url?.path == "/api/foods" }.count == 2
+               && !SyncEngine.progress.running && SyncEngine.progress.failure == nil,
+               "设置和启动同步重叠只拉一轮，不重复检查")
+        let pending = PendingMutation.patch(serverId: 10, fields: ["name": "恢复后上传"])
+        var edited = OfflineStore.record(id: 10)!
+        edited["name"] = "恢复后上传"
+        OfflineStore.upsertRecord(edited)
+        OfflineStore.enqueue(pending)
+        SyncLog.append(kind: "patch", target: "同步测试", status: "pending", linkUUID: pending.uuid)
+        FixtureProtocol.responseDelay = { _ in 2 }
+        SyncEngine.testTimeout = .milliseconds(100)
+        await SyncEngine.synchronize(manual: true)
+        report(!SyncEngine.progress.running && SyncEngine.progress.failure?.contains("超时") == true
+               && OfflineStore.pendingCount() == 1 && OfflineStore.cachedRecords().count == 80,
+               "网络停滞会结束同步，保留缓存和待上传修改")
+        SyncEngine.testTimeout = nil
+        FixtureProtocol.responseDelay = { $0.httpMethod == "PATCH" ? 5 : 0 }
+        let uploading = Task { @MainActor in await SyncEngine.synchronize(manual: true) }
+        for _ in 0..<400 {
+            if SyncEngine.progress.running && SyncEngine.progress.stage.hasPrefix("上传修改") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let didUpload = SyncEngine.progress.stage.hasPrefix("上传修改")
+        SyncEngine.cancel()
+        await uploading.value
+        report(didUpload && SyncEngine.progress.failure?.contains("已停止") == true
+               && !SyncEngine.progress.running && OfflineStore.pendingCount() == 1
+               && SyncLog.entries().first?.status == "pending", "停止上传释放任务并保留待传状态")
+        FixtureProtocol.responseDelay = { _ in 0 }
+        await SyncEngine.synchronize(manual: true)
+        report(SyncEngine.progress.failure == nil && OfflineStore.pendingCount() == 0
+               && OfflineStore.record(id: 10)?["name"] as? String == "恢复后上传"
+               && SyncLog.entries().first?.status == "synced", "停止后重试可以上传并确认本地和远端一致")
+        FixtureProtocol.handler = { request in
+            if request.url?.path == "/api/categories" { return (503, ["error": "暂时不可用"]) }
+            return try TestFixture.respond(request)
+        }
+        TestFixture.foods[0]["name"] = "更新后"
+        let before = TestFixture.requests.count
+        await SyncEngine.synchronize(manual: true)
+        report(OfflineStore.record(id: 1)?["name"] as? String == "更新后"
+               && SyncEngine.progress.failure?.contains("类别") == true
+               && TestFixture.requests.dropFirst(before).filter { $0.url?.path == "/api/foods" }.count == 2,
+               "没有待传修改只读一轮，类别失败不影响记录提交")
     }
 }
 #endif

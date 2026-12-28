@@ -54,6 +54,7 @@ struct MyFoodApp: App {
             }
             .task { SmokeTour.start() }
             .onReceive(NotificationCenter.default.publisher(for: OwnerSession.expired)) { _ in
+                SyncEngine.cancel()
                 NetworkMonitor.shared.onReconnect = nil
                 unlocked = false
             }

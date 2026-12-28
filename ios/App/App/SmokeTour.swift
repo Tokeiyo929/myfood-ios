@@ -93,6 +93,29 @@ enum SmokeTour {
 
         // 08 设置
         app.tab = .settings
+        #if DEBUG
+        // 故意延迟第二页，在模拟器中验证进度、停止和再次同步。
+        FixtureProtocol.responseDelay = { $0.url?.query?.contains("page=2&") == true ? 160 : 0 }
+        SyncEngine.testTimeout = .seconds(140)
+        let stalled = Task { @MainActor in await SyncEngine.synchronize(manual: true) }
+        try await waitUntil("显示分页进度") { SyncEngine.progress.running && SyncEngine.progress.fraction != nil }
+        try await Task.sleep(for: .milliseconds(500))
+        try await shot("08a-syncing")
+        SyncEngine.cancel()
+        await stalled.value
+        FixtureProtocol.responseDelay = { _ in 0 }
+        SyncEngine.testTimeout = nil
+        guard SyncEngine.progress.failure?.contains("已停止") == true else {
+            throw APIError(message: "同步未停止")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        try await shot("08b-stopped")
+        #endif
+        await SyncEngine.synchronize(manual: true)
+        guard SyncEngine.progress.failure == nil, SyncEngine.progress.lastSuccess != nil else {
+            throw APIError(message: "设置页同步未完成")
+        }
+        try await Task.sleep(for: .milliseconds(500))
         try await shot("08-settings")
 
         // 09 从底部时令页查看当月，再切换七月，打开水果详情。

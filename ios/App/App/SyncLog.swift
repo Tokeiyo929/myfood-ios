@@ -88,6 +88,6 @@ enum SyncLog {
             if let e = $0.error { d["error"] = e }
             return d
         }
-        OfflineStore.saveJSON(raw, name: file)
+        OfflineStore.saveJSONSync(raw, name: file)
     }
 }

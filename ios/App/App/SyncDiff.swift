@@ -42,13 +42,6 @@ enum SyncDiff {
 
     private static let snapshotFile = "synced.json"
     private static let stashFile = "remote.json"
-    private static let stashMinInterval: TimeInterval = 30
-    private static var lastStashAt: Date?
-    static var needsFetch: Bool {
-        guard let lastStashAt else { return true }
-        return Date().timeIntervalSince(lastStashAt) >= stashMinInterval
-    }
-
     // 参与 diff 的记录字段；modify_at/repurchase 是服务端派生（复购计数）、id/client_key 是身份，不比较
     static let foodDiffFields = ["name", "brand_name", "price", "categories", "ingredients",
                                  "flavors", "preference", "worth_it", "freshness", "comment",
@@ -59,13 +52,12 @@ enum SyncDiff {
     // MARK: 静默拉取远端存暂存（git fetch）；失败静默，保持现有 diff 状态
 
     @MainActor
-    static func fetchRemote() async throws -> [[String: Any]] {
-        let config = try await AppConfig.load()
-        let foods = try await API.getAllFoods(limit: config.maxPageSize)
+    static func fetchRemote(progress: (@MainActor (Int, Int) -> Void)? = nil) async throws -> [[String: Any]] {
+        // 冷启动时配置可能还在加载。服务端会限制每页数量，无需阻塞在另一个任务上。
+        let foods = try await API.getAllFoods(limit: AppConfig.shared?.maxPageSize ?? 50, progress: progress)
         try Task.checkCancellation()
         initializeSnapshotIfMissing(foods: foods)
         stashRemote(foods: foods)
-        lastStashAt = Date()
         return foods
     }
 
@@ -195,12 +187,10 @@ enum SyncDiff {
 
     // MARK: 三方对比
 
-    static func compute() -> SyncDiffState {
+    static func compute(remote: [[String: Any]]? = nil) -> SyncDiffState {
         var st = SyncDiffState()
         st.pendingCount = OfflineStore.pendingCount()
-        guard let stashRaw = OfflineStore.loadJSON(name: stashFile) as? [String: Any],
-              stashRaw["foods"] != nil else { return st }
-        let stashFoods = stashRaw["foods"] as? [[String: Any]] ?? []
+        guard let stashFoods = remote ?? ((OfflineStore.loadJSON(name: stashFile) as? [String: Any])?["foods"] as? [[String: Any]]) else { return st }
         let baseFoods = snapshotFoods()
         let remoteFoodsById = Dictionary(stashFoods.compactMap { r in (r["id"] as? Int).map { ($0, r) } },
                                          uniquingKeysWith: { _, n in n })

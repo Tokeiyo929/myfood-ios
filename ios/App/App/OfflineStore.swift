@@ -463,10 +463,27 @@ extension Notification.Name {
 }
 
 @MainActor
+@Observable
+final class SyncProgress {
+    var running = false
+    var stage = ""
+    var fraction: Double?
+    var failure: String?
+    var lastSuccess: Date?
+    var recordCount = 0
+}
+
+@MainActor
 enum SyncEngine {
-    private static var syncing: Task<Void, Error>?
-    static var automaticTask: Task<Void, Never>?
-    static var manualInProgress = false
+    static let progress = SyncProgress()
+    private static var current: Task<Void, Never>?
+    private static var watchdog: Task<Void, Never>?
+    private static var syncing: Task<Int, Error>?
+    private static var timedOut = false
+    #if DEBUG
+    static var testTimeout: Duration?
+    #endif
+
     private(set) static var creatingID: Int?
 
     // 旧版沙盒仅本应用可读。只补传升级前留下的待传文件，不采集新点。
@@ -487,59 +504,146 @@ enum SyncEngine {
         }
     }
 
-    // 自动和手动同步互斥。没有新鲜远端数据时，不能凭旧快照决定覆盖谁。
-    static func automatic() async {
-        guard !manualInProgress, automaticTask == nil else { return }
+    // 启动、恢复联网、设置页共用一轮同步。调用者只观察进度，切换标签不重启任务。
+    static func automatic() async { await synchronize(manual: false) }
+
+    static func synchronize(manual: Bool) async {
+        if let current { return await current.value }
+        timedOut = false
+        progress.running = true
+        progress.failure = nil
         let task = Task { @MainActor in
-            guard let foods = try? await SyncDiff.fetchRemote() else { return }
-            let diff = SyncDiff.compute()
-            let count = diff.pendingCount
-            if count > 0 {
-                try? await drain(conflictIds: diff.conflictIds)
+            defer {
+                watchdog?.cancel()
+                watchdog = nil
+                current = nil
+                progress.fraction = nil
+                progress.running = false
             }
-            let pushed = OfflineStore.pendingCount() < count
-            var latest = foods
-            if pushed {
-                guard let fresh = try? await SyncDiff.fetchRemote() else {
-                    NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
-                    return
+            do {
+                try Task.checkCancellation()
+                try await synchronizeOnce(manual: manual)
+            } catch {
+                if timedOut || (error as? URLError)?.code == .timedOut {
+                    progress.failure = "\(progress.stage)超时，请检查网络后重试"
+                } else if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    progress.failure = "已停止同步，未完成的修改已保留"
+                } else {
+                    progress.failure = "同步失败：\(error.localizedDescription)"
                 }
-                latest = fresh
-            }
-            OfflineStore.rebuildRecords(latest)
-            SyncDiff.rebuildSnapshot(foods: latest)
-            if OfflineStore.pendingCount() == 0 { SyncDiff.clearStash() }
-            if pushed || diff.remoteChangeCount > 0 {
-                NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
             }
         }
-        automaticTask = task
-        defer { automaticTask = nil }
+        current = task
         await task.value
+    }
+
+    static func cancel() {
+        watchdog?.cancel()
+        current?.cancel()
+        syncing?.cancel()
+    }
+
+    // 每次收到一页、开始一条上传时重新计时。慢但持续有进展的大批量同步不受总时长限制。
+    private static func advance(_ stage: String, completed: Int = 0, total: Int = 0,
+                                timeout: Duration = .seconds(25)) {
+        guard current != nil, !Task.isCancelled else { return }
+        progress.stage = stage
+        progress.fraction = total > 0 ? Double(completed) / Double(total) : nil
+        watchdog?.cancel()
+        var delay = timeout
+        #if DEBUG
+        delay = testTimeout ?? delay
+        #endif
+        watchdog = Task { @MainActor in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            timedOut = true
+            cancel()
+        }
+    }
+
+    private static func pull(_ stage: String) async throws -> [[String: Any]] {
+        advance(stage)
+        return try await SyncDiff.fetchRemote { count, total in
+            advance("\(stage) \(count)/\(total)", completed: count, total: total)
+        }
+    }
+
+    private static func synchronizeOnce(manual: Bool) async throws {
+        var foods = try await pull("下载记录")
+        let diff = SyncDiff.compute(remote: foods)
+        let hasConflicts = !diff.conflicts.isEmpty
+        let shouldUpload = diff.pendingCount > 0 && !(manual && hasConflicts)
+        var uploadedCount = 0
+        if shouldUpload {
+            try Task.checkCancellation()
+            uploadedCount = try await replay(conflictIds: diff.conflictIds)
+            try Task.checkCancellation()
+            if uploadedCount > 0 { foods = try await pull("核对上传结果") }
+        }
+
+        // 无写入时直接使用刚拉取的完整列表。先提交记录，类别服务故障不回滚主同步。
+        try Task.checkCancellation()
+        advance("保存记录")
+        OfflineStore.rebuildRecords(foods)
+        SyncDiff.rebuildSnapshot(foods: foods)
+        if OfflineStore.pendingCount() == 0 {
+            SyncDiff.clearStash()
+            progress.lastSuccess = Date()
+            progress.recordCount = foods.count
+        }
+        if manual || diff.remoteChangeCount > 0 || uploadedCount > 0 {
+            NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
+        }
+        if manual && !hasConflicts {
+            advance("更新类别", timeout: .seconds(10))
+            do {
+                let cats = try await API.getCategories()
+                if let items = cats["items"] as? [[String: Any]] { OfflineStore.saveCategories(items) }
+            } catch {
+                progress.failure = Task.isCancelled && !timedOut
+                    ? "记录已同步，已停止更新类别"
+                    : "记录已同步，类别更新失败，请重试"
+            }
+        }
     }
 
     // 重放离线队列；conflictIds 中记录对应的队列项跳过（留在队列，等冲突解决后由手动同步推送）
     static func drain(conflictIds: Set<Int> = []) async throws {
+        _ = try await replay(conflictIds: conflictIds)
+    }
+
+    private static func replay(conflictIds: Set<Int>) async throws -> Int {
         if let syncing { return try await syncing.value }
-        let task = Task {
+        try Task.checkCancellation()
+        let task = Task { @MainActor in
+            var uploadedCount = 0
             // 新增写入留给下一轮，避免在未经三方比对时把新操作一并推送。
             let batch = OfflineStore.pendingMutations().filter { !$0.isConflicted(conflictIds) }.map(\.uuid)
-            for uuid in batch {
+            for (index, uuid) in batch.enumerated() {
+                try Task.checkCancellation()
                 guard let first = OfflineStore.pendingMutations().first(where: { $0.uuid == uuid }) else { continue }
+                let stage = first.localImage == nil ? "上传修改" : "上传照片"
+                advance("\(stage) \(index + 1)/\(batch.count)", completed: index, total: batch.count,
+                        timeout: first.localImage == nil ? .seconds(30) : .seconds(95))
                 // 失败保留队列和原图，手动同步显示错误；下次重试仍用同一幂等键。
                 do {
                     try await apply(first)
                     OfflineStore.removeMutation(uuid: first.uuid)
+                    uploadedCount += 1
                     SyncLog.mark(uuid: first.uuid, status: "synced")
                 } catch {
-                    SyncLog.mark(uuid: first.uuid, status: "failed", error: error.localizedDescription)
+                    if !Task.isCancelled {
+                        SyncLog.mark(uuid: first.uuid, status: "failed", error: error.localizedDescription)
+                    }
                     throw error
                 }
             }
+            return uploadedCount
         }
         syncing = task
         defer { syncing = nil }
-        try await task.value
+        return try await task.value
     }
 
     @MainActor

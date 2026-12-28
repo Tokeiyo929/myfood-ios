@@ -105,21 +105,49 @@ enum API {
         guard result["id"] as? Int == id else { throw APIError(message: "记录格式无效") }
         return result
     }
-    static func getAllFoods(limit: Int, today: Bool = false) async throws -> [[String: Any]] {
-        var foods: [[String: Any]] = []
-        var seen = Set<Int>()
-        var page = 1
-        while true {
-            let result = try await getFoods(page: page, limit: limit, today: today)
-            let items = result["items"] as! [[String: Any]]
-            guard items.allSatisfy({ seen.insert($0["id"] as! Int).inserted }) else {
-                throw APIError(message: "分页期间记录发生变化，请刷新")
+    // 第一页确定服务端实际页宽；最多三个请求同时在途。任何缺页、重复或总数变化都禁止提交快照。
+    static func getAllFoods(limit: Int, today: Bool = false,
+                            progress: (@MainActor (Int, Int) -> Void)? = nil) async throws -> [[String: Any]] {
+        try Task.checkCancellation()
+        let first = try await getFoods(page: 1, limit: limit, today: today)
+        let total = first["total"] as! Int
+        let initial = first["items"] as! [[String: Any]]
+        let width = initial.count
+        let inconsistent = APIError(message: "分页期间记录发生变化，请重试")
+        var seen = Set(initial.compactMap { $0["id"] as? Int })
+        guard width <= total, width == seen.count, width > 0 || total == 0 else { throw inconsistent }
+        await progress?(width, total)
+        guard width < total else { return initial }
+        let pageCount = (total - 1) / width + 1
+        var pages = [1: initial]
+        try await withThrowingTaskGroup(of: (Int, [[String: Any]]).self) { group in
+            var next = 2
+            var inFlight = 0
+            while next <= pageCount || !group.isEmpty {
+                try Task.checkCancellation()
+                while next <= pageCount && inFlight < 3 {
+                    let index = next
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let result = try await getFoods(page: index, limit: limit, today: today)
+                        let items = result["items"] as! [[String: Any]]
+                        guard result["total"] as? Int == total,
+                              items.count == min(width, total - (index - 1) * width) else { throw inconsistent }
+                        return (index, items)
+                    }
+                    next += 1
+                    inFlight += 1
+                }
+                guard let (index, items) = try await group.next() else { throw inconsistent }
+                guard items.allSatisfy({ seen.insert($0["id"] as! Int).inserted }) else { throw inconsistent }
+                inFlight -= 1
+                pages[index] = items
+                await progress?(seen.count, total)
             }
-            foods += items
-            if foods.count >= result["total"] as! Int { return foods }
-            guard !items.isEmpty else { throw APIError(message: "记录分页不完整，请重试") }
-            page += 1
         }
+        try Task.checkCancellation()
+        guard seen.count == total else { throw inconsistent }
+        return (1...pageCount).flatMap { pages[$0]! }
     }
     static func getCategories() async throws -> [String: Any] {
         let result = try await request("/api/categories")

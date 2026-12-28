@@ -26,39 +26,56 @@ struct SettingsView: View {
         .background(Color(UIColor.systemBackground))
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            model.recompute()
-            model.refreshLog() // 其他页的写操作回来时刷新状态
-        }
-        .task { await model.refreshDiff() }
-        .refreshable { await model.refreshDiff(force: true) }
-        .onReceive(NotificationCenter.default.publisher(for: .myfoodDataSynced)) { _ in
-            guard !model.syncing, !model.showResolver else { return }
-            model.recompute()
-            model.refreshLog()
+        .onAppear { model.recompute() }
+        .refreshable { await model.runManualSync() }
+        .onChange(of: model.syncing) { _, running in
+            if !running && !model.showResolver { model.recompute() }
         }
     }
 
     private var syncCard: some View {
         @Bindable var model = model
-        return HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("手动同步").font(.system(size: 15, weight: .bold))
-                Text(model.syncStatus).font(.system(size: 13)).foregroundStyle(.secondary)
-                if model.diff.hasDiff, !model.syncing {
-                    Text(diffSummary)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.primary)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("手动同步").font(.headline)
+                    Text(model.syncStatus)
+                        .font(.subheadline)
+                        .foregroundStyle(model.progress.failure == nil ? Color.secondary : Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if model.syncing {
+                    Button("停止") { SyncEngine.cancel() }
+                        .buttonStyle(.bordered)
+                        .fixedSize()
+                } else {
+                    Button(syncAction) { Task { await model.runManualSync() } }
+                        .buttonStyle(.borderedProminent)
+                        .fixedSize()
                 }
             }
-            Spacer()
-            syncButton
+            if model.syncing {
+                if let fraction = model.progress.fraction {
+                    ProgressView(value: fraction)
+                } else {
+                    ProgressView().controlSize(.small).accessibilityLabel(model.syncStatus)
+                }
+            } else if model.diff.hasDiff {
+                Text(diffSummary).font(.footnote.weight(.medium)).foregroundStyle(Theme.primary)
+            }
         }
-        .padding(14)
+        .padding(16)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         .sheet(isPresented: $model.showResolver) {
             ConflictResolverSheet(model: model)
         }
+    }
+
+    private var syncAction: String {
+        if model.progress.failure != nil { return "重试" }
+        if !model.diff.conflicts.isEmpty { return "解决冲突" }
+        return "立即同步"
     }
 
     private var diffSummary: String {
@@ -67,40 +84,6 @@ struct SettingsView: View {
         if model.diff.remoteChangeCount > 0 { parts.append("↓\(model.diff.remoteChangeCount) 远端更新") }
         if !model.diff.conflicts.isEmpty { parts.append("⚠\(model.diff.conflicts.count) 冲突") }
         return parts.joined(separator: " · ")
-    }
-
-    @ViewBuilder
-    private var syncButton: some View {
-        if model.syncing {
-            pillButton("同步中…", background: Theme.primary.opacity(0.6), action: {})
-                .disabled(true)
-        } else if model.checking {
-            ProgressView().accessibilityLabel("正在检查远端")
-        } else if model.checkFailed {
-            pillButton("重试", background: Theme.primary) { Task { await model.refreshDiff(force: true) } }
-        } else if !model.diff.conflicts.isEmpty {
-            pillButton("解决冲突 (\(model.diff.conflicts.count))", background: Theme.primary) {
-                model.showResolver = true
-            }
-        } else if model.diff.hasDiff {
-            pillButton("同步", background: Theme.primary) {
-                Task { await model.runManualSync() }
-            }
-        } else {
-            Button("重新检查") { Task { await model.refreshDiff(force: true) } }
-                .font(.subheadline)
-        }
-    }
-
-    private func pillButton(_ title: String, background: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(background, in: RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
     }
 
     // 修改记录：每次写操作一行，标明是否已到远端数据库
