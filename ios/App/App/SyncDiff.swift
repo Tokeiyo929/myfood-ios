@@ -16,15 +16,15 @@ struct FoodChanges {
     var cursor: Int
     var items: [[String: Any]] = []
     var deleted = Set<Int>()
-    var categories: [[String: Any]]?
+    var directoryMarker = false
     var count: Int { items.count + deleted.count }
-    var hasChanges: Bool { full || count > 0 || categories != nil }
+    var hasChanges: Bool { full || count > 0 || directoryMarker }
 
     static func savedCursor() -> (String, Int)? {
         guard let state = OfflineStore.loadJSON(name: checkpoint) as? [String: Any],
               let epoch = state["epoch"] as? String, UUID(uuidString: epoch) != nil,
               let cursor = state["cursor"] as? Int, cursor > 0,
-              ["records.json", "synced.json", "categories.json"].allSatisfy({
+              ["records.json", "synced.json"].allSatisfy({
                   FileManager.default.fileExists(atPath: OfflineStore.dir.appendingPathComponent($0).path)
               }) else { return nil }
         return (epoch, cursor)
@@ -77,12 +77,10 @@ struct FoodChanges {
                 updated.removeValue(forKey: id)
                 batch.deleted.insert(id)
             }
-            if let raw = response["categories"] {
-                guard let categories = raw as? [[String: Any]], categories.allSatisfy({ $0["name"] is String })
-                else { throw invalid }
-                batch.categories = categories
-            }
-            let received = pageIDs.count + (response["categories"] == nil ? 0 : 1)
+            // 旧目录占用一个服务端版本号，跳过内容但正常推进游标，兼容 141 版的基线。
+            let skipped = response["skippedDirectory"] as? Bool == true || response["categories"] != nil
+            batch.directoryMarker = batch.directoryMarker || skipped
+            let received = pageIDs.count + (skipped ? 1 : 0)
             guard received <= cursor - batch.cursor,
                   received > 0 || (!more && cursor == batch.cursor) else { throw invalid }
             previousHead = head
@@ -91,7 +89,7 @@ struct FoodChanges {
             progress(cursor - start, head - start)
             if !more { break }
         }
-        guard !batch.full || batch.categories != nil else { throw invalid }
+        guard !batch.full || batch.directoryMarker else { throw invalid }
         batch.items = Array(updated.values)
         return batch
     }
@@ -132,9 +130,9 @@ enum SyncDiff {
     private static let snapshotFile = "synced.json"
     private static let stashFile = "remote.json"
     // 参与 diff 的记录字段；modify_at/repurchase 是服务端派生（复购计数）、id/client_key 是身份，不比较
-    static let foodDiffFields = ["name", "brand_name", "price", "categories", "ingredients",
+    static let foodDiffFields = ["name", "brand_name", "price", "ingredients",
                                  "flavors", "preference", "worth_it", "freshness", "comment",
-                                 "category_rank", "image_path", "image_metadata",
+                                 "image_path", "image_metadata",
                                  "origin_country", "manufacturer",
                                  "nutrition_flags", "weight_g", "companions"]
 
@@ -503,9 +501,9 @@ enum SyncDiff {
 
     // MARK: 展示
 
-    static let fieldLabels = ["name": "名称", "brand_name": "品牌", "price": "价格", "categories": "类别",
+    static let fieldLabels = ["name": "名称", "brand_name": "品牌", "price": "价格",
                               "ingredients": "原料", "flavors": "味道", "preference": "偏好",
-                              "worth_it": "值不值", "freshness": "新鲜度", "comment": "评论", "category_rank": "排名",
+                              "worth_it": "值不值", "freshness": "新鲜度", "comment": "评论",
                               "image_path": "图片", "image_metadata": "图片信息",
                               "origin_country": "原产地", "manufacturer": "制造商",
                               "nutrition_flags": "营养标记", "weight_g": "克重", "companions": "同伴"]

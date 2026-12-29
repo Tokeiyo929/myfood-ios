@@ -13,7 +13,7 @@ final class SettingsViewModel {
         if let date = progress.lastSuccess {
             let time = date.formatted(date: .omitted, time: .shortened)
             if progress.downloaded == 0 && progress.uploaded == 0 {
-                return progress.categoriesChanged ? "\(time) 已更新类别" : "\(time) 已检查 · 没有新变更"
+                return "\(time) 已检查 · 没有新变更"
             }
             return "\(time) 已同步 · 收到 \(progress.downloaded) 条变更，上传 \(progress.uploaded) 项"
         }

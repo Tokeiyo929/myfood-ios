@@ -12,7 +12,6 @@ struct DetailView: View {
     @State private var showDeleteConfirm = false
     @State private var pendingSwitch: Int?
     @State private var showLeaveConfirm = false
-    @State private var expanded = false
     @State private var invalidField: Field?
 
     private var vm: DetailViewModel { app.detail }
@@ -57,7 +56,7 @@ struct DetailView: View {
             Button("放弃修改", role: .destructive) { leave() }
             Button("继续编辑", role: .cancel) {}
         }
-        .sheet(isPresented: $vm.showCategoryPicker) { DetailCategoryPicker(vm: vm) }
+        .sheet(isPresented: $vm.showOriginPicker) { DetailOriginPicker(vm: vm) }
         .photosPicker(isPresented: $vm.showingPhotoPicker, selection: $vm.pickedItem, matching: .images, preferredItemEncoding: .current)
         .onChange(of: vm.pickedItem) { _, item in vm.handlePickedItem(item) }
         .fullScreenCover(isPresented: $vm.showingCamera) {
@@ -74,7 +73,7 @@ struct DetailView: View {
     @ToolbarContentBuilder private func actions(protectChanges: Bool) -> some ToolbarContent {
         if protectChanges {
             ToolbarItem(placement: .topBarLeading) {
-                Button("历史", systemImage: "chevron.backward") { requestLeave(nil) }
+                Button("返回", systemImage: "chevron.backward") { requestLeave(nil) }
                     .labelStyle(.titleAndIcon)
                     .disabled(vm.saving)
             }
@@ -116,7 +115,6 @@ struct DetailView: View {
         if let id = pendingSwitch {
             vm.selectRecord(id)
             invalidField = nil
-            expanded = false
         } else {
             dismiss()
         }
@@ -143,9 +141,7 @@ struct DetailView: View {
     private var fields: [Field] {
         switch vm.page {
         case .basic:
-            var order: [Field] = [.name, .brand, .original, .discount, .weight]
-            if expanded { order += [.origin, .manufacturer] }
-            return order + [.companions]
+            return [.name, .brand, .origin, .original, .discount, .weight, .manufacturer, .companions]
         case .taste: return [.comment]
         case .ingredients: return [.ingredient, .amount]
         }
@@ -211,21 +207,18 @@ struct DetailView: View {
             Divider()
             field(.brand, "品牌", $vm.brandName)
             Divider()
-            Button {
-                focus = nil
-                vm.showCategoryPicker = true
-            } label: {
-                HStack {
-                    label("类别")
-                    Text(vm.selectedCategory.isEmpty ? "选择类别" : vm.selectedCategory)
-                        .foregroundStyle(vm.selectedCategory.isEmpty ? Color.secondary : .primary)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            HStack(spacing: 8) {
+                field(.origin, "原产地", $vm.originCountry, prompt: "省市或国家")
+                Button {
+                    focus = nil
+                    vm.showOriginPicker = true
+                } label: {
+                    Image(systemName: "map").frame(width: 44, height: 44)
                 }
-                .frame(minHeight: 48)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .foregroundStyle(tint)
+                .accessibilityLabel("选择原产地")
             }
-            .buttonStyle(.plain)
             Divider()
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
@@ -236,31 +229,7 @@ struct DetailView: View {
             Divider()
             field(.weight, "克重", $vm.weightG, unit: "克")
             Divider()
-            Button {
-                if focus == .origin || focus == .manufacturer { focus = nil }
-                withAnimation { expanded.toggle() }
-            } label: {
-                HStack {
-                    Text("产地与制造商")
-                    Spacer()
-                    if !expanded {
-                        Text([vm.originCountry, vm.manufacturer].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.footnote.weight(.semibold))
-                }
-                .font(.subheadline)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(tint)
-            if expanded {
-                Divider()
-                field(.origin, "原产地", $vm.originCountry)
-                Divider()
-                field(.manufacturer, "制造商", $vm.manufacturer)
-            }
+            field(.manufacturer, "制造商", $vm.manufacturer)
         }
         group("我的评价", accessory: {
             Text("复购 \(vm.currentRepurchase) 次").font(.footnote).foregroundStyle(.secondary)

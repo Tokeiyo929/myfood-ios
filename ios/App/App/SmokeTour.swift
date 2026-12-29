@@ -48,10 +48,10 @@ enum SmokeTour {
         try await waitUntil("详情加载") { app.detail.loaded }
         try await Task.sleep(for: .milliseconds(600))
         try await shot("02-detail")
-        app.detail.showCategoryPicker = true
+        app.detail.showOriginPicker = true
         try await Task.sleep(for: .milliseconds(800))
-        try await shot("02a-category")
-        app.detail.showCategoryPicker = false
+        try await shot("02a-origin")
+        app.detail.showOriginPicker = false
         try await Task.sleep(for: .milliseconds(600))
         app.detail.page = .taste
         app.detail.commentInput = "口感松软，甜度刚好。"
@@ -76,20 +76,27 @@ enum SmokeTour {
         try await waitUntil("记录保存") { app.history.smokeAddState == "saved" }
         try await shot("04-record")
 
-        // 05 中国地图 / 06 欧洲地图 / 07 排行榜
+        // 中国、欧洲、图外产地和实际记录列表，验证地图可进入同一套详情编辑页面。
         app.tab = .map
         try await waitUntil("地图加载") { app.foodMap.mapReady }
+        try await Task.sleep(for: .milliseconds(500))
         try await shot("05-map-china")
-        app.foodMap.smokeSwitchEurope()
+        app.foodMap.switchRegion("europe")
+        try await Task.sleep(for: .milliseconds(500))
         try await shot("06-map-europe")
-        app.foodMap.smokeOpenProvince()
-        try await waitUntil("省份面板打开") { app.foodMap.selectedProvince != nil }
-        try await shot("07-province")
-        app.foodMap.smokeOpenRank()
-        try await waitUntil("排行打开") { app.foodMap.rankCategory != nil }
-        try await shot("07-rank")
-        app.foodMap.rankCategory = nil
-        app.foodMap.selectedProvince = nil
+        app.foodMap.switchRegion("all")
+        try await Task.sleep(for: .milliseconds(500))
+        try await shot("07-all-origins")
+        app.foodMap.switchRegion("china")
+        guard let food = app.foodMap.byOrigin["福建"]?.first else { throw APIError(message: "原产地未归并") }
+        app.mapPath = [.place("福建")]
+        try await Task.sleep(for: .milliseconds(800))
+        try await shot("07-place")
+        app.mapPath.append(.food(food.id))
+        try await waitUntil("地图记录详情") { app.detail.loaded && app.detail.recordId == food.id }
+        guard FoodOrigin.group(app.detail.originCountry) == "福建" else { throw APIError(message: "地图详情产地不符") }
+        app.mapPath = []
+        try await Task.sleep(for: .milliseconds(500))
 
         // 08 设置
         app.tab = .settings

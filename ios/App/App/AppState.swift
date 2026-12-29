@@ -137,19 +137,3 @@ struct CommentDraft {
         return result
     }
 }
-
-enum RankOrder {
-    static func changes(_ list: [[String: Any]], current: [[String: Any]], category: String) -> [(id: Int, rank: [String: Any])] {
-        var byID: [Int: [String: Any]] = [:]
-        for food in current {
-            if let id = food["id"] as? Int { byID[id] = food }
-        }
-        return list.enumerated().compactMap { index, food in
-            guard let id = food["id"] as? Int, let saved = byID[id] else { return nil }
-            var ranks = saved["category_rank"] as? [String: Any] ?? [:]
-            guard ranks[category] as? Int != index + 1 else { return nil }
-            ranks[category] = index + 1
-            return (id, ranks)
-        }
-    }
-}

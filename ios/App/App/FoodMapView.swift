@@ -2,55 +2,104 @@ import SwiftUI
 
 struct FoodMapView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.colorScheme) private var scheme
+    private var vm: FoodMapViewModel { app.foodMap }
 
     var body: some View {
-        @Bindable var vm = app.foodMap
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                regionButton("中国地图", active: vm.region == "china") { vm.switchRegion("china") }
-                regionButton("欧洲地图", active: vm.region == "europe") { vm.switchRegion("europe") }
-                Spacer()
+        VStack(spacing: 0) {
+            Picker("地图范围", selection: Binding(get: { vm.region }, set: { vm.switchRegion($0) })) {
+                Text("中国").tag("china")
+                Text("欧洲").tag("europe")
+                Text("全部产地").tag("all")
             }
-            .padding(.horizontal, 12)
-
-            ZStack(alignment: .topLeading) {
-                if vm.dataReady {
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            if vm.dataReady {
+                if vm.region != "all" {
                     mapCanvas
-                } else if vm.needsRefresh && !vm.loading {
-                    Button("重新加载地图") { Task { await vm.loadData() } }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .containerRelativeFrame(.vertical) { height, _ in min(height * 0.44, 355) }
+                        .padding(.horizontal, 10)
+                        .clipped()
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(vm.statusText).font(.system(size: 12)).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(8)
+                originList
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .background(Color(UIColor.systemBackground))
         }
-        .navigationTitle("地图")
+        .navigationTitle("美食地图")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新地图", systemImage: "arrow.clockwise") { Task { await vm.loadData() } }
-                    .disabled(vm.loading)
+                if vm.loading { ProgressView().controlSize(.small) }
+                else { Button("刷新地图", systemImage: "arrow.clockwise") { Task { await vm.loadData() } } }
             }
         }
-        .toast($vm.toast)
+        .navigationDestination(for: FoodMapRoute.self) { route in
+            switch route {
+            case .place(let name): OriginFoodsView(place: name)
+            case .food(let id): DetailView(recordId: id)
+            }
+        }
         .onAppear { vm.onAppear() }
     }
 
-    private func regionButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13))
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(active ? Theme.primary : Color(.secondarySystemBackground), in: Capsule())
-                .foregroundStyle(active ? Color.white : Theme.primary)
+    private var originList: some View {
+        let total = vm.places.filter { $0 != FoodOrigin.missing }.count
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(total == 0 ? "原产地" : "\(total) 个产地")
+                    .font(.title3.bold())
+                Spacer()
+                Text("\(vm.recordCount) 条记录").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            if !vm.statusText.isEmpty {
+                Text(vm.statusText).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18)
+            }
+            Divider()
+            if vm.places.isEmpty {
+                VStack(spacing: 12) {
+                    Text(vm.region == "all" ? "还没有美食记录" : "还没有这个地区的记录").font(.headline)
+                    Text("在食物详情填写原产地后，就能在这里看到。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if vm.region != "all", !vm.byOrigin.isEmpty {
+                        Button("查看全部产地") { vm.switchRegion("all") }
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(vm.places, id: \.self) { place in
+                    let records = vm.byOrigin[place] ?? []
+                    NavigationLink(value: FoodMapRoute.place(place)) {
+                        HStack(spacing: 12) {
+                            if vm.region != "all" {
+                                RoundedRectangle(cornerRadius: 2).fill(shade(records.count)).frame(width: 5, height: 34)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(place).font(.body.weight(.medium)).lineLimit(1)
+                                let names = records.lazy.map { $0.name.isEmpty ? $0.brand : $0.name }.filter { !$0.isEmpty }.prefix(3)
+                                Text(names.isEmpty ? "未命名" : names.joined(separator: "、"))
+                                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            Text("\(records.count)").monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+                .id(vm.region)
+                .listStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    private func shade(_ count: Int) -> Color {
+        if count == 0 { return Color(uiColor: .systemGray5) }
+        let primary = scheme == .dark ? Color.mint : Theme.primary
+        return primary.opacity(count > 9 ? 1 : count > 4 ? 0.82 : count > 1 ? 0.62 : 0.42)
     }
 
     private var mapCanvas: some View {
@@ -59,24 +108,22 @@ struct FoodMapView: View {
             let geometry = vm.geometry
             let zoom = vm.zoom
             let transform = geometry.viewTransform(size: geo.size, zoom: zoom, pan: vm.panOffset)
-            let visited = vm.visitedProvinces
-            let isEurope = vm.region == "europe"
+            let counts = vm.byOrigin.mapValues { $0.count }
             ZStack(alignment: .bottomTrailing) {
                 Canvas { ctx, _ in
                     guard let transform else { return }
                     ctx.concatenate(transform)
                     // 变换同时缩放描边，换算回原先的屏幕线宽。
-                    let lineWidth = 0.5 / zoom / transform.a
+                    let lineWidth = 0.85 / transform.a
                     for (name, path) in geometry.paths {
-                        let province = isEurope ? name : FoodMapGeometry.toFullName(name)
-                        ctx.fill(path, with: .color(visited.contains(province) ? Color(red: 0.702, green: 0.616, blue: 0.859) : Color(white: 0.941)))
-                        ctx.stroke(path, with: .color(Color(white: 0.8)), lineWidth: lineWidth)
+                        ctx.fill(path, with: .color(shade(counts[name] ?? 0)))
+                        ctx.stroke(path, with: .color(Color(uiColor: .systemBackground)), lineWidth: lineWidth)
                     }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { location in
                     if let transform, let name = geometry.province(at: location, transform: transform) {
-                        vm.selectProvince(name)
+                        app.mapPath.append(.place(name))
                     }
                 }
                 .gesture(panZoomGesture(size: geo.size))
@@ -92,12 +139,9 @@ struct FoodMapView: View {
                         vm.panBase = vm.panOffset
                     }
                 }
-                .padding(.trailing, 10)
-                .padding(.bottom, 16)
+                .padding(.trailing, 4)
+                .padding(.bottom, 6)
             }
-        }
-        .sheet(item: Bindable(app.foodMap).selectedProvinceItem) { province in
-            DishPanelView(province: province.name)
         }
     }
 
@@ -105,7 +149,7 @@ struct FoodMapView: View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.blue)
+                .foregroundStyle(Theme.primary)
                 .frame(width: 44, height: 44)
                 .accessibilityLabel(label == "＋" ? "放大地图" : label == "－" ? "缩小地图" : "复位地图")
                 .background(Color(.systemBackground), in: Circle())
@@ -137,139 +181,37 @@ struct FoodMapView: View {
     }
 }
 
-// 省份面板模型（sheet item）
-extension FoodMapViewModel {
-    var selectedProvinceItem: ProvinceItem? {
-        get { selectedProvince.map { ProvinceItem(name: $0) } }
-        set { selectedProvince = newValue?.name }
-    }
-    var rankPresented: Bool {
-        get { rankCategory != nil }
-        set { if !newValue { rankCategory = nil } }
-    }
-}
-
-struct ProvinceItem: Identifiable {
-    let name: String
-    var id: String { name }
-}
-
-// 特色美食面板（选中省份后出现）
-struct DishPanelView: View {
-    let province: String
+private struct OriginFoodsView: View {
+    let place: String
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("\(province) 的特色美食").font(.headline)
-                Spacer()
-                Button("完成") { app.foodMap.selectedProvince = nil }
-            }
-            if app.foodMap.selectedDishes.isEmpty {
-                ContentUnavailableView("暂无特色美食", systemImage: "fork.knife")
-            }
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(app.foodMap.selectedDishes, id: \.name) { dish in
-                        Button { app.foodMap.openRank(category: dish.name) } label: {
-                            HStack {
-                                Text(dish.name).font(.system(size: 14))
-                                    .foregroundStyle(dish.visited ? Color(UIColor.label) : Color.secondary)
-                                Spacer()
-                                if dish.visited {
-                                    Text("✓").font(.system(size: 12)).foregroundStyle(Theme.excellent)
-                                } else {
-                                    Text("未解锁").font(.system(size: 12)).foregroundStyle(Color.secondary)
-                                }
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 10)
-                            .background(dish.visited ? Color(.systemBackground) : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!dish.visited)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 8)
-        .presentationDetents([.height(300), .large])
-        .presentationDragIndicator(.visible)
-        .sheet(isPresented: Bindable(app.foodMap).rankPresented) {
-            if let category = app.foodMap.rankCategory { RankSheetView(category: category) }
-        }
-    }
-}
-
-// 排行榜弹窗（长按拖拽交换排名；移植 RankModalView 简化为整行拖动）
-struct RankSheetView: View {
-    let category: String
-    @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @State private var foods: [DecoratedRecord] = []
-    @State private var statusText = "拖动右侧手柄调整排名，松手后自动保存"
-    @State private var saving = false
-    @State private var toast: String?
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(statusText).font(.system(size: 12)).foregroundStyle(.secondary)
-                List {
-                    ForEach(Array(foods.enumerated()), id: \.element.id) { idx, row in
-                        let f = row.record
+        let records = app.foodMap.byOrigin[place] ?? []
+        Group {
+            if records.isEmpty {
+                ContentUnavailableView("还没有记录", systemImage: "mappin",
+                                       description: Text("填写原产地后，相应的食物会出现在这里。"))
+            } else {
+                List(records, id: \.id) { food in
+                    NavigationLink(value: FoodMapRoute.food(food.id)) {
                         HStack(spacing: 12) {
-                            Text("\(idx + 1)")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(Theme.primary)
-                                .frame(width: 24)
-                            RemoteImage(path: f["image_path"] as? String)
-                                .frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.name.isEmpty ? "未命名" : row.name).font(.system(size: 15, weight: .medium))
-                                Text(f["brand_name"] as? String ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
+                            RemoteImage(path: food.imagePath).frame(width: 60, height: 60)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(food.displayTitle).lineLimit(2)
+                                let origin = food.record["origin_country"] as? String ?? ""
+                                let date = (food.record["modify_at"] as? [String])?.last ?? ""
+                                Text([origin, date].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                             }
-                            Spacer()
                         }
-                        .padding(.vertical, 4)
-                    }
-                    .onMove { from, to in
-                        guard !saving else { return }
-                        saving = true
-                        foods.move(fromOffsets: from, toOffset: to)
-                        Task { await apply() }
+                        .padding(.vertical, 3)
                     }
                 }
                 .listStyle(.plain)
-                .environment(\.editMode, .constant(.active))
-                .disabled(saving)
             }
-            .padding(.horizontal, 12)
-            .navigationTitle("\(category) · 排行榜")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }.disabled(saving)
-                }
-            }
-            .toast($toast)
         }
-        .onAppear { foods = app.foodMap.rankFoods.map { DecoratedRecord(record: $0) } }
-        .interactiveDismissDisabled(saving)
-        .presentationDetents([.large])
-    }
-
-    private func apply() async {
-        statusText = "保存中…"
-        defer { saving = false }
-        do {
-            try await app.foodMap.applyRankOrder(list: foods.map(\.record), cat: category)
-            statusText = "已保存，可继续拖动调整排名"
-        } catch {
-            app.foodMap.openRank(category: category)
-            foods = app.foodMap.rankFoods.map { DecoratedRecord(record: $0) }
-            statusText = "排名未全部保存，已恢复到最近保存的顺序"
-            toast = error.localizedDescription
-        }
+        .navigationTitle(place)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { if app.foodMap.needsRefresh { app.foodMap.rebuild() } }
     }
 }

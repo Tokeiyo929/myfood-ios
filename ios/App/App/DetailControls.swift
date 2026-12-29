@@ -86,44 +86,49 @@ struct DetailRecordStrip: View {
     }
 }
 
-// 类别查询只作用于选择器，取消时保留原类别。
-struct DetailCategoryPicker: View {
+struct DetailOriginPicker: View {
     let vm: DetailViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
     var body: some View {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let group = FoodOrigin.group(key)
+        let china = FoodOrigin.china.filter { key.isEmpty || $0.contains(key) || group == $0 }
+        let europe = FoodOrigin.europe.filter { key.isEmpty || $0.contains(key) || group == $0 }
+        let current = FoodOrigin.group(vm.originCountry)
         NavigationStack {
-            let matches = vm.matchingCategories(query)
             List {
-                if !vm.selectedCategory.isEmpty {
-                    Button("清除类别", systemImage: "minus.circle") { select("") }
+                if !key.isEmpty && !china.contains(key) && !europe.contains(key) {
+                    Button("使用“\(key)”") { select(key) }
+                } else if !vm.originCountry.isEmpty && key.isEmpty {
+                    Button("清除原产地", role: .destructive) { select("") }
                 }
-                ForEach(matches, id: \.self) { category in
-                    Button { select(category) } label: {
-                        HStack {
-                            Text(category).foregroundStyle(Color(uiColor: .label))
-                            Spacer()
-                            if category == vm.selectedCategory { Image(systemName: "checkmark") }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                }
-                if matches.isEmpty {
-                    Text(query.isEmpty ? "暂无可选类别" : "没有匹配的类别").foregroundStyle(.secondary)
-                }
+                if !china.isEmpty { Section("中国") { choices(china, current: current) } }
+                if !europe.isEmpty { Section("欧洲") { choices(europe, current: current) } }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索类别")
-            .navigationTitle("选择类别")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索或输入其他产地")
+            .navigationTitle("选择原产地")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+    }
+
+    private func choices(_ names: [String], current: String) -> some View {
+        ForEach(names, id: \.self) { name in
+            Button { select(name) } label: {
+                HStack {
+                    Text(name).foregroundStyle(Color(uiColor: .label))
+                    Spacer()
+                    if current == name { Image(systemName: "checkmark") }
+                }
+                .contentShape(Rectangle())
             }
         }
     }
 
-    private func select(_ category: String) {
-        vm.selectedCategory = category
+    private func select(_ name: String) {
+        vm.originCountry = name
         dismiss()
     }
 }

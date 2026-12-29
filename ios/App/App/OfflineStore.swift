@@ -4,7 +4,7 @@ import Network
 import Observation
 
 // ============ 离线能力中枢 ============
-// 磁盘缓存（配置/记录/类别/图片）+ 离线写操作队列 + 联网自动同步。
+// 磁盘缓存（配置/记录/图片）+ 离线写操作队列 + 联网自动同步。
 // 目标：断网时浏览、搜索、建档、编辑、删除、换图、排名照常可用；
 // 写操作先乐观落本地，恢复联网后由 SyncEngine 按序重放（create 用 client_key 幂等）。
 // 所有落盘 JSON 走 JSONSerialization；记录键为主键 id，本地离线新建用负数 id。
@@ -146,15 +146,10 @@ enum OfflineStore {
         return try? JSONSerialization.jsonObject(with: data)
     }
 
-    // MARK: 配置 / 类别缓存
+    // MARK: 配置缓存
 
     static func saveConfig(_ raw: [String: Any]) { saveJSON(raw, name: "config.json") }
     static func cachedConfig() -> [String: Any]? { loadJSON(name: "config.json") as? [String: Any] }
-
-    static func saveCategories(_ items: [[String: Any]]) { saveJSON(["items": items], name: "categories.json") }
-    static func cachedCategories() -> [[String: Any]] {
-        (loadJSON(name: "categories.json") as? [String: Any])?["items"] as? [[String: Any]] ?? []
-    }
 
     // MARK: 记录缓存
 
@@ -222,9 +217,6 @@ enum OfflineStore {
                 if let id = item["id"] as? Int { raw[String(id)] = item }
             }
             guard saveJSONSync(raw, name: "records.json") else { throw FoodChanges.storageError }
-        }
-        if let categories = batch.categories {
-            guard saveJSONSync(["items": categories], name: "categories.json") else { throw FoodChanges.storageError }
         }
     }
 
@@ -494,7 +486,6 @@ final class SyncProgress {
     var lastSuccess: Date?
     var downloaded = 0
     var uploaded = 0
-    var categoriesChanged = false
 }
 
 @MainActor
@@ -598,7 +589,6 @@ enum SyncEngine {
             if batch.hasChanges { advance("保存变更") }
             let diff = try SyncDiff.apply(batch)
             progress.downloaded += batch.count
-            progress.categoriesChanged = progress.categoriesChanged || batch.categories != nil
             return diff
         }
         throw APIError(message: "下载期间有新修改，请重试")
@@ -607,9 +597,8 @@ enum SyncEngine {
     private static func synchronizeOnce(manual: Bool) async throws {
         progress.downloaded = 0
         progress.uploaded = 0
-        progress.categoriesChanged = false
         defer {
-            if progress.downloaded > 0 || progress.categoriesChanged || progress.uploaded > 0 {
+            if progress.downloaded > 0 || progress.uploaded > 0 {
                 NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
             }
         }

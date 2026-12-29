@@ -25,6 +25,7 @@ enum API {
         guard let url = URL(string: BASE_URL + path) else { throw APIError(message: "bad url") }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if path.hasPrefix("/api/food") { req.setValue("origin", forHTTPHeaderField: "X-Food-View") }
         req.timeoutInterval = 30
         if let b = body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -148,11 +149,6 @@ enum API {
         try Task.checkCancellation()
         guard seen.count == total else { throw inconsistent }
         return (1...pageCount).flatMap { pages[$0]! }
-    }
-    static func getCategories() async throws -> [String: Any] {
-        let result = try await request("/api/categories")
-        guard result["items"] is [[String: Any]] else { throw APIError(message: "类别列表格式无效") }
-        return result
     }
     static func addIngredient(_ name: String) async throws -> [String: Any] { try await request("/api/ingredients", method: "POST", body: ["name": name]) }
     static func submitFood(_ record: [String: Any]) async throws -> [String: Any] {

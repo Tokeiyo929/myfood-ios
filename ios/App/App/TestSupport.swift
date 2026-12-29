@@ -60,12 +60,6 @@ enum TestFixture {
     private static var versions = [0: 1]
     static var lastPatchKeys = Set<String>()
     static var receivedRows = 0
-    private static let categories = [["name": "北京烤鸭", "parentcategories": "北京市"],
-                                     ["name": "四川火锅", "parentcategories": "四川省"],
-                                     ["name": "广东早茶", "parentcategories": "广东省"],
-                                     ["name": "新疆大盘鸡", "parentcategories": "新疆维吾尔自治区"],
-                                     ["name": "苏式面点", "parentcategories": "江苏省"]]
-
     private static func changes(_ url: URL) -> (Int, Any) {
         let args = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems ?? []
         let after = Int(args.first { $0.name == "after" }?.value ?? "0")!
@@ -86,7 +80,7 @@ enum TestFixture {
         receivedRows += items.count
         var response: [String: Any] = ["epoch": epoch, "cursor": cursor, "head": revision, "more": cursor < revision,
                                         "items": items, "deleted": deleted]
-        if after == 0 { response["categories"] = categories }
+        if after == 0 { response["skippedDirectory"] = true }
         return (200, response)
     }
 
@@ -102,7 +96,6 @@ enum TestFixture {
             let manyIngredients = id % 3 == 0
             let pref: String
             if id % 9 == 0 { pref = "推荐吃" } else if id % 9 == 5 { pref = "偏难吃" } else { pref = "偏好吃" }
-            let cat = ["北京烤鸭", "四川火锅", "广东早茶", "新疆大盘鸡", "苏式面点"][id % 5]
             let name = unnamed ? "" : "测试记录 \(id)" + (longName ? "·进口黑巧克力夹心威化饼干超长名称家庭分享装" : "")
             let comments: [String] = richComment
                 ? ["这家店排队半小时也值，奶油入口即化，甜度刚好不齁，下次带朋友一起来。", "包装很精致，送人也有面子，保质期新鲜。", "第二次回购了，孩子特别爱吃。"]
@@ -113,13 +106,29 @@ enum TestFixture {
             let freshness = ["日清", "短保", "冻转鲜", "长保", ""][id % 5]
             return ["id": id, "name": name, "brand_name": id % 6 == 0 ? "" : "测试品牌",
                     "price": id % 8 == 0 ? NSNull() : ([12 + id % 40, id % 10 == 0 ? 9.9 : NSNull()] as [Any]),
-                    "categories": [cat], "category_rank": [cat: id],
                     "ingredients": ingredients, "flavors": [["name": "甜", "level": 75]],
                     "preference": pref, "comment": comments,
                     "worth_it": id % 2 == 0 ? "yes" : (id % 3 == 0 ? "no" : ""),
                     "freshness": freshness,
                     "image_path": noImage ? "" : "myfood/fixture-\(id).jpg",
                     "image_metadata": ["taken_at": "2026:11:03 12:00:00"], "modify_at": ["2026-11-03"]] as [String: Any]
+        }
+        if ProcessInfo.processInfo.arguments.contains("-autoSmoke") {
+            let samples = [
+                ("福建省福州市","茉莉花茶"), ("江西南昌","米粉"), ("浙江省杭州市","龙井茶"),
+                ("法国","黄油曲奇"), ("意大利","榛子巧克力"), ("四川成都","花椒牛肉"),
+                ("福建厦门","凤梨酥"), ("云南","普洱茶"), ("西班牙","橄榄油"),
+                ("广东潮州","单丛茶"), ("浙江","山核桃"), ("福建","肉松饼"),
+                ("瑞士","牛奶巧克力"), ("德国","黑麦面包"), ("青岛市","鲅鱼饺子"),
+                ("日本","抹茶饼干"), ("江苏苏州","桂花糕"), ("英国","红茶"), ("新疆","葡萄干"),
+                ("福州","鱼丸"), ("福建泉州","绿豆饼"), ("宁德市","白茶"), ("荷兰","奶酪"),
+                ("江西","南酸枣糕"), ("广西","螺蛳粉"), ("四川","豆瓣酱"), ("意大利","咖啡豆")
+            ]
+            for i in foods.indices {
+                let sample = samples[i % samples.count]
+                foods[i]["origin_country"] = sample.0
+                foods[i]["name"] = sample.1
+            }
         }
         epoch = UUID().uuidString
         revision = 1
@@ -148,8 +157,10 @@ enum TestFixture {
             return (401, ["ok": false])
         }
         if url.path == "/api/config" { return (200, config) }
-        if url.path == "/api/food-sync" && method == "GET" { return changes(url) }
-        if url.path == "/api/categories" { return (200, ["items": categories]) }
+        if url.path == "/api/food-sync" && method == "GET" {
+            guard request.value(forHTTPHeaderField: "X-Food-View") == "origin" else { return (400, ["error": "未请求原产地视图"]) }
+            return changes(url)
+        }
         if url.path == "/api/ingredients", method == "POST" { return (200, ["ok": true]) }
         // multipart 上传不做 JSON 解析，直接返回固定路径
         if url.path == "/api/upload", method == "POST" { return (200, ["path": "myfood/smoke-test.jpg", "metadata": [:]]) }
@@ -249,13 +260,9 @@ enum CoreRegression {
         let removedComment = try draft.applying("")
         report(draft.editingIndex == 0 && removedComment == ["B"], "删除后面的评论保留编辑，空文本删除当前评论")
 
-        let original: [[String: Any]] = [["id": 1, "category_rank": ["c": 1]], ["id": 2, "category_rank": ["c": 2]]]
-        let swapped = Array(original.reversed())
-        let changes = RankOrder.changes(swapped, current: original, category: "c")
-        var current = original
-        for change in changes { current[current.firstIndex { $0["id"] as? Int == change.id }!]["category_rank"] = change.rank }
-        report(changes.count == 2 && RankOrder.changes(original, current: current, category: "c").count == 2, "排名交换再换回，两次都有保存变更")
-        report(RankOrder.changes(swapped, current: current, category: "c").isEmpty, "已保存排名不重复提交")
+        let legacy = ["categories": ["旧类别"], "category_rank": ["旧类别": 2]] as [String: Any]
+        report(SyncDiff.recordEqual(SyncDiff.normalizeFood(legacy), SyncDiff.normalizeFood([:])),
+               "旧类别和排名不会引发同步冲突")
 
         TestFixture.install()
         async let config1 = AppConfig.load()

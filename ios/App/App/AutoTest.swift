@@ -273,7 +273,7 @@ enum AutoTest {
         detail.confirmIngredient()
         check(detail.ingredients.count == ingredientCount + 1 && detail.ingredientSearch.isEmpty
               && detail.ingredientAmount.isEmpty, "重复原料仅更新含量并清空输入")
-        check(detail.matchingCategories(" 火锅 ") == ["四川火锅"], "类别列表支持搜索")
+        check(!TestFixture.requests.contains { $0.url?.path == "/api/categories" }, "打开详情不请求旧类别目录")
         didLeave = false
         FixtureProtocol.handler = { _ in (400, ["error": "保存失败"]) }
         detail.saveDetail { didLeave = true }
@@ -345,6 +345,30 @@ enum AutoTest {
               && readBack["categories"] as? [String] == ["面点", "甜品"], "只改评论保留旧原料和多类别")
         let legacyCard = RecordDecorator.decorate(["ingredients": legacy])
         check(legacyCard.ingredientLabels == ["鲜奶", "糖(0.5%)"], "混合格式原料与小数含量不丢失")
+        check(FoodOrigin.china.count == 34 && FoodOrigin.europe.contains("法国"), "省份与国家来自实际地图")
+        check(FoodOrigin.group(" 中国 · 福建省泉州市 ") == "福建" && FoodOrigin.group("福州") == "福建"
+              && FoodOrigin.group("厦门市思明区") == "福建", "省名、全称和城市归并到同一省")
+        check(FoodOrigin.group("内蒙古自治区呼和浩特市") == "内蒙古" && FoodOrigin.group("中国香港") == "香港"
+              && FoodOrigin.group("北京市") == "北京", "直辖市、自治区和特别行政区可识别")
+        check(FoodOrigin.group("白俄罗斯") == "白俄罗斯" && FoodOrigin.group("France") == "法国"
+              && FoodOrigin.group("United Kingdom") == "英国", "欧洲中英文产地与相近国名匹配")
+        let origins = FoodMapViewModel()
+        origins.group([
+            ["id": 4, "origin_country": "福建省", "name": "茉莉花茶", "categories": ["四川火锅"]],
+            ["id": 3, "origin_country": "厦门", "name": "凤梨酥"],
+            ["id": 2, "origin_country": "法国"],
+            ["id": 1, "origin_country": "日本"],
+            ["id": -1, "categories": ["北京烤鸭"], "image_metadata": ["latitude": 31.2]]
+        ])
+        check(origins.places == ["福建"] && origins.byOrigin["福建"]?.map(\.id) == [4,3],
+              "省份只显示实际记录，忽略历史类别和照片定位")
+        origins.switchRegion("europe")
+        check(origins.places == ["法国"] && origins.recordCount == 1, "欧洲仅统计欧洲原产地")
+        origins.switchRegion("all")
+        check(origins.places.contains("日本") && origins.places.contains(FoodOrigin.missing) && origins.recordCount == 5,
+              "全部产地包含图外地区和未填记录")
+        origins.group([["id": 4, "origin_country": "杭州"]])
+        check(origins.byOrigin["福建"] == nil && origins.byOrigin["浙江"]?.first?.id == 4, "编辑产地后移出旧地区")
         let geometry = FoodMapViewModel()
         geometry.magnify(1.1)
         geometry.magnify(1.2)
@@ -373,11 +397,13 @@ enum AutoTest {
         let before = TestFixture.requests.count
         await detail.loadAll()
         check(detail.loaded && detail.recordId == -1 && TestFixture.requests.count == before, "本地新档不请求负数服务端 ID")
+        detail.originCountry = "福建省福州市"
+        detail.saveDetail()
+        try await waitUntil { !detail.saving }
         let localMap = FoodMapViewModel()
-        localMap.allFoods = [local]
-        try await localMap.applyRankOrder(list: [local], cat: "本地测试")
-        check(TestFixture.requests.count == before && OfflineStore.pendingMutations().last?.clientKey == "local-detail",
-              "离线新档调整排名绑定创建键，不发负数 ID")
+        localMap.rebuild()
+        check(TestFixture.requests.count == before && OfflineStore.pendingMutations().last?.clientKey == "local-detail"
+              && localMap.byOrigin["福建"]?.first?.id == -1, "离线原产地立即上图并绑定创建键")
         detail.deleteCurrent()
         check(OfflineStore.record(id: -1) == nil && OfflineStore.pendingCount() == 0, "本地新档直接撤销创建并删除")
 
@@ -426,26 +452,22 @@ enum AutoTest {
         let history = HistoryViewModel()
         await history.loadRecords(reset: true)
         check(!history.records.isEmpty && history.toast == "离线数据（可能不是最新）", "5xx 读取回落本地缓存")
-        let map = FoodMapViewModel()
-        map.allFoods = [["id": 80, "category_rank": ["c": 2]]]
-        try await map.applyRankOrder(list: [["id": 80]], cat: "c")
-        check(OfflineStore.pendingCount() == 1, "排名 5xx 入队待重试，不报错误")
+        unavailable.originCountry = "江西"
+        unavailable.saveDetail()
+        try await waitUntil { !unavailable.saving }
+        check(OfflineStore.pendingCount() == 1, "原产地保存遇到 5xx 入队待重试")
         FixtureProtocol.handler = TestFixture.respond
         try await SyncEngine.drain()
-        check(OfflineStore.pendingCount() == 0, "排名离线队列恢复联网后排空")
+        check(OfflineStore.pendingCount() == 0 && TestFixture.lastPatchKeys == ["origin_country"], "只补传原产地字段")
         // 4xx：业务错误必须原样报告，不得伪装成离线成功
         FixtureProtocol.handler = { _ in (400, ["error": "参数有误"]) }
         let history2 = HistoryViewModel()
         await history2.loadRecords(reset: true)
         check(history2.records.isEmpty && history2.toast == "参数有误", "业务失败不伪装为历史离线成功")
-        let map2 = FoodMapViewModel()
-        map2.allFoods = [["id": 80, "category_rank": ["c": 2]]]
-        do {
-            try await map2.applyRankOrder(list: [["id": 80]], cat: "c")
-            check(false, "排名业务失败必须报告")
-        } catch {
-            check(OfflineStore.pendingCount() == 0, "排名业务失败不进入离线队列")
-        }
+        unavailable.originCountry = "广东"
+        unavailable.saveDetail()
+        try await waitUntil { !unavailable.saving }
+        check(OfflineStore.pendingCount() == 0 && unavailable.toast == "参数有误", "产地业务失败不进入离线队列")
         FixtureProtocol.handler = TestFixture.respond
     }
 

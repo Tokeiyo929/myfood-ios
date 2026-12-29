@@ -30,7 +30,7 @@ final class DetailViewModel {
     }
 
     var page: Page = .basic
-    var showCategoryPicker = false
+    var showOriginPicker = false
 
     // 表单态
     var name = ""
@@ -46,7 +46,6 @@ final class DetailViewModel {
     var nutritionFlags: Set<String> = [] // NutritionFlag.rawValue 集合（多选）
     var weightG = ""
     var companions = ""
-    var selectedCategory = ""
     var ingredients: [[String: Any]] = []
     var ingredientSearch = ""
     var ingredientAmount = ""
@@ -59,7 +58,6 @@ final class DetailViewModel {
 
     // 横条
     var stripRecords: [[String: Any]] = []
-    var allCategories: [String] = []
 
     // 相册/相机/OCR
     var showingPhotoPicker = false
@@ -85,7 +83,7 @@ final class DetailViewModel {
             "name": name, "brand": brandName, "origin": originCountry, "manufacturer": manufacturer,
             "price": [priceOrig, priceDisc], "worth": worthIt, "freshness": freshness,
             "flags": nutritionFlags.sorted(), "weight": weightG, "companions": companions,
-            "category": selectedCategory, "ingredients": ingredients, "comments": comments,
+            "ingredients": ingredients, "comments": comments,
             "flavors": flavorLevels, "preference": currentPref?.value ?? "",
         ]
     }
@@ -126,20 +124,15 @@ final class DetailViewModel {
         loadError = nil
         let id = recordId
         var strip: [[String: Any]] = []
-        var cats: [[String: Any]] = []
         do {
             let config = try await AppConfig.load()
             if id < 0 {
                 strip = OfflineStore.cachedRecords().filter { OfflineStore.isToday($0) || $0["id"] as? Int == id }
-                cats = OfflineStore.cachedCategories()
             } else {
-                // 三路并行:原实现串行 3 个请求,冷启动下叠加成详情页"加载很久"
                 async let stripTask = API.getAllFoods(limit: config.maxPageSize, today: true)
                 async let currentTask = API.getFoodById(id)
-                async let catsTask = API.getCategories()
                 strip = try await stripTask
                 let current = try await currentTask
-                let result = try await catsTask
                 guard generation == loadGeneration, id == recordId, !Task.isCancelled else { return }
                 if let index = strip.firstIndex(where: { ($0["id"] as? Int) == id }) {
                     strip[index] = current
@@ -147,19 +140,15 @@ final class DetailViewModel {
                     strip.insert(current, at: 0)
                 }
                 strip = OfflineStore.mergeRecords(strip)
-                cats = result["items"] as! [[String: Any]]
-                OfflineStore.saveCategories(cats)
             }
         } catch {
             guard generation == loadGeneration, id == recordId, !Task.isCancelled else { return }
             guard isNetworkError(error) else { loadError = error.localizedDescription; return }
             strip = OfflineStore.cachedRecords().filter { OfflineStore.isToday($0) || $0["id"] as? Int == id }
-            cats = OfflineStore.cachedCategories()
         }
         guard generation == loadGeneration, id == recordId, !Task.isCancelled else { return }
         guard let record = strip.first(where: { $0["id"] as? Int == id }) else { loadError = "未找到记录"; return }
         stripRecords = strip
-        allCategories = cats.compactMap { $0["name"] as? String }
         fill(record)
         loaded = true
     }
@@ -179,7 +168,6 @@ final class DetailViewModel {
         nutritionFlags = Set(NutritionFlag.normalizeList(f["nutrition_flags"]))
         weightG = f["weight_g"] as? String ?? ""
         companions = f["companions"] as? String ?? ""
-        selectedCategory = (f["categories"] as? [String])?.first ?? ""
         ingredients = DecoratedRecord.ingredients(from: f["ingredients"])
         draft = CommentDraft(comments: f["comment"] as? [String] ?? [])
         commentInput = ""
@@ -232,18 +220,13 @@ final class DetailViewModel {
         return "上次记录：\(base)"
     }
 
-    // MARK: - 横条切换 / 类别 / 原料
+    // MARK: - 横条切换 / 原料
 
     func selectRecord(_ id: Int) {
         guard !saving, id != recordId, let record = stripRecords.first(where: { $0["id"] as? Int == id }) else { return }
         voice.cancel()
         recordId = id
         fill(record)
-    }
-
-    func matchingCategories(_ query: String) -> [String] {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? allCategories : allCategories.filter { $0.localizedCaseInsensitiveContains(key) }
     }
 
     var ingredientPreview: (name: String, amount: String)? {
@@ -381,7 +364,6 @@ final class DetailViewModel {
             "origin_country": originCountry.trimmingCharacters(in: .whitespaces),
             "manufacturer": manufacturer.trimmingCharacters(in: .whitespaces),
             "price": price,
-            "categories": selectedCategory.isEmpty ? [] : [selectedCategory],
             "ingredients": ingredients,
             "flavors": flavors,
             "preference": preference,
@@ -392,9 +374,9 @@ final class DetailViewModel {
             "companions": companions.trimmingCharacters(in: .whitespacesAndNewlines),
             "comment": newComments,
         ]
-        // 用用户实际看见的初始表单做比较，避免把旧记录中未展示的类别、口味等覆盖成默认值。
+        // 用用户实际看见的初始表单做比较，避免把旧记录中未展示的口味等覆盖成默认值。
         let keys = ["brand_name": "brand", "origin_country": "origin", "worth_it": "worth",
-                    "nutrition_flags": "flags", "weight_g": "weight", "categories": "category",
+                    "nutrition_flags": "flags", "weight_g": "weight",
                     "comment": "comments"]
         var values = formValues
         values["comments"] = newComments
@@ -539,7 +521,11 @@ final class DetailViewModel {
         // 确认弹窗的收起事务和 navigation pop 不能同帧执行（撞车闪退）：弹窗走完，下一拍再 pop
         DispatchQueue.main.async { [weak self] in
             guard let self, AppModel.shared.detail === self else { return }
-            AppModel.shared.historyPath.removeAll()
+            if case .food? = AppModel.shared.mapPath.last {
+                AppModel.shared.mapPath.removeLast()
+            } else {
+                AppModel.shared.historyPath.removeAll()
+            }
         }
     }
 

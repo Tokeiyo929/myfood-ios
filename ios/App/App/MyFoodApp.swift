@@ -68,7 +68,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var app = app
         TabView(selection: $app.tab) {
-            NavigationStack { FoodMapView() }
+            NavigationStack(path: $app.mapPath) { FoodMapView() }
                 .tabItem { Label("地图", systemImage: "map") }
                 .tag(AppTab.map)
             HistoryView()
@@ -102,6 +102,11 @@ final class AppModel {
 
     var smokeUnlocked = false
     var tab: AppTab = .history
+    var mapPath: [FoodMapRoute] = [] {
+        didSet {
+            if case .food? = mapPath.last, mapPath.last != oldValue.last { detail = DetailViewModel() }
+        }
+    }
     var historyPath: [Int] = [] {
         didSet {
             if historyPath.last != nil && historyPath.last != oldValue.last {

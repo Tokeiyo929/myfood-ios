@@ -168,7 +168,7 @@ final class HistoryViewModel {
                     meta["longitude"] = loc.lng
                 }
                 var record: [String: Any] = [
-                    "name": "", "brand_name": "", "price": NSNull(), "categories": [], "ingredients": [], "flavors": [],
+                    "name": "", "brand_name": "", "price": NSNull(), "ingredients": [], "flavors": [],
                     "preference": config.defaultPreference, "comment": [], "freshness": "",
                     "image_metadata": meta,
                     "client_key": UUID().uuidString,
