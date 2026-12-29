@@ -27,7 +27,9 @@ Cloudflare Workers Builds 关联仓库 `Tokeiyo929/myfood-ios`。生产分支为
 
 在同一 Cloudflare 账号下，将 OWNER_LOGIN 绑定到已有短信服务导出的 OwnerLogin Durable Object。手机号、短信签名、云密钥均留在身份服务，由它限制发送次数、验证一次性验证码和管理会话。两个应用使用不同实例，互不挤掉登录状态。绑定缺失或校验服务故障时拒绝访问个人数据。
 
-客户端向 /auth/send 和 /auth/verify 发送 JSON，字段为 phone（+86 前缀）和验证时的 code。成功后将 token 保存到钥匙串，访问时使用 Bearer 认证。退出时调用 /auth/logout。山河手帖使用 X-Owner-App 请求头指定 journal，仅能处理轨迹。配置和版本号保持公开，曲库和维护操作沿用各自凭证。
+客户端向 /auth/send 和 /auth/verify 发送 JSON，字段为 phone（+86 前缀）和验证时的 code。成功后将 token 保存到钥匙串，访问时使用 Bearer 认证。退出时调用 /auth/logout。山河手帖使用 X-Owner-App 请求头指定 journal，仅能处理轨迹和手帖媒体。配置和版本号保持公开，曲库和维护操作沿用各自凭证。
+
+山河手帖的足迹图通过 `GET /api/tracks/atlas?after=0` 按入库 ID 升序读取全部定位点。每页最多 10000 行，`points` 中的每行依次为 ID、UTC 毫秒时间戳、纬度、经度。`hasMore` 为真时，用末行 ID 继续拉取。补传按新增 ID 入库，客户端按时间重排。
 
 ## 运行配置
 

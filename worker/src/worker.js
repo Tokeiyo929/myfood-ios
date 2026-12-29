@@ -581,7 +581,7 @@ async function musicLibrary(request, sql, env) {
 const selfAuthenticated = new Set([
   "/api/music/state", "/api/music/session", "/api/music/device-plays", "/api/cos-clean"
 ]);
-const trackPaths = new Set(["/api/tracks", "/api/tracks/days"]);
+const trackPaths = new Set(["/api/tracks", "/api/tracks/days", "/api/tracks/atlas"]);
 const journalMediaPath = /^\/api\/journal\/media\/([a-f0-9]{64}\.(?:jpg|jpeg|png|webp|mp4))$/;
 
 // 发布工具直传 COS。仅允许签发 journal/ 下单个内容寻址对象的短期地址。
@@ -937,6 +937,22 @@ export default {
         await ensureSchema(sql);
         await sql.query("INSERT INTO track_points (lat, lng, accuracy, recorded_at, altitude, speed, heading) VALUES " + values.join(", "), params);
         return json({ inserted: points.length });
+      }
+      if (path === "/api/tracks/atlas" && request.method === "GET") {
+        if (request.headers.get("X-Owner-App") !== "journal") return json({ error: "journal required" }, 403);
+        // 以入库 ID 分页，补传的旧日期也能增量拉取。客户端按记录时间排序。
+        const after = Number(url.searchParams.get("after") ?? 0);
+        const limit = Number(url.searchParams.get("limit") ?? 10000);
+        if (!Number.isSafeInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 10000) {
+          return json({ error: "invalid page" }, 400);
+        }
+        await ensureSchema(sql);
+        const rows = await sql`SELECT id, (EXTRACT(EPOCH FROM recorded_at) * 1000)::double precision AS ts, lat, lng
+          FROM track_points WHERE id > ${after} ORDER BY id LIMIT ${limit + 1}`;
+        return json({
+          points: rows.slice(0, limit).map(p => [Number(p.id), p.ts, p.lat, p.lng]),
+          hasMore: rows.length > limit
+        });
       }
       if (path === "/api/tracks" && request.method === "GET") {
         const day = url.searchParams.get("day");

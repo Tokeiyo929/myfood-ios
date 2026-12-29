@@ -473,6 +473,29 @@ test('invalid PATCH, IDs and request bodies never alter food', async () => {
   }
 });
 
+test('journal atlas pages preserve precise, nearby, same-time and late points across all dates', async () => {
+  const journal = { 'X-Owner-App': 'journal', Authorization: journalSession };
+  const path = '/api/tracks/atlas';
+  const get = (query = '') => call(path + query, 'GET', undefined, journal);
+  assert.equal((await call(path)).status, 403);
+  assert.equal((await call(path, 'GET', undefined, { ...journal, Authorization: '' })).status, 401);
+  for (const query of ['?after=-1', '?after=bad', '?limit=0', '?limit=10001']) {
+    assert.equal((await get(query)).status, 400);
+  }
+  const points = Array.from({ length: 65 }, (_, i) => ({
+    ts: 1700000000000 + Math.max(0, i - 1) * 86400000, lat: 31.12345678 + i / 1e7, lng: 121.34567891
+  }));
+  points.push({ ...points[0], ts: 1500000000000 });
+  assert.equal((await call('/api/tracks', 'POST', { points }, journal)).body.inserted, points.length);
+  const first = (await get('?limit=33')).body;
+  assert.equal(first.hasMore, true);
+  const second = (await get('?after=' + first.points.at(-1)[0] + '&limit=33')).body;
+  assert.equal(second.hasMore, false);
+  assert.deepEqual([...first.points, ...second.points].map(row => row.slice(1)),
+    points.map(p => [p.ts, p.lat, p.lng]));
+  assert.deepEqual((await get('?after=' + second.points.at(-1)[0])).body, { points: [], hasMore: false });
+});
+
 test('track batches, sorted day read and day counts', async () => {
   const points = [{ lat: 0, lng: 0, ts: Date.UTC(2026, 10, 9, 2), acc: null }, { lat: 21.03, lng: 105.85, ts: Date.UTC(2026, 10, 9, 1), acc: 5 }];
   assert.equal((await call('/api/tracks', 'POST', { points })).body.inserted, 2);
