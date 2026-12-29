@@ -960,12 +960,13 @@ export default {
           ["weight_g", f.weight_g !== undefined ? (f.weight_g ?? "") : undefined],
           ["companions", f.companions !== undefined ? (f.companions ?? "") : undefined],
         ].filter(column => column[1] !== undefined);
-        if (!columnValues.length) return json({ error: "fields required" }, 400);
+        const purchaseOnly = item.record_purchase === true && item.fields && !Object.keys(f).length;
+        if (!columnValues.length && !purchaseOnly) return json({ error: "fields required" }, 400);
         const assignments = columnValues.map((column, index) => column[0] + " = $" + (index + 2)).join(", ");
         // 仅保存排序时不追加 modify_at：调排名不算复购
         const rankOnly = columnValues.length === 1 && columnValues[0][0] === "category_rank";
-        const modifyAtSql = rankOnly ? "" : ", modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END)";
-        const queryText = "UPDATE foods SET " + assignments + modifyAtSql + " WHERE id = $1 RETURNING id";
+        const modifyAtSql = rankOnly ? "" : "modify_at = (SELECT CASE WHEN modify_at::jsonb ? to_char(now(), 'YYYY-MM-DD') THEN modify_at ELSE (modify_at::jsonb || to_jsonb(to_char(now(), 'YYYY-MM-DD')))::text END)";
+        const queryText = "UPDATE foods SET " + [assignments, modifyAtSql].filter(Boolean).join(", ") + " WHERE id = $1 RETURNING id";
         await ensureSchema(sql);
         const rows = await sql.query(queryText, [id, ...columnValues.map(column => column[1])]);
         if (!rows.length) return json({ error: "not found" }, 404);

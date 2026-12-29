@@ -315,6 +315,17 @@ test('partial PATCH and legacy comment PATCH preserve omitted fields', async () 
   assert.deepEqual((await call(`/api/foods/${flaggedId}`)).body.nutrition_flags, ['高油']);
 });
 
+test('a purchase-only edit appends today without sending or overwriting form data', async () => {
+  const id = await create();
+  await db.query("UPDATE foods SET modify_at = $1, name = '另一台设备改名' WHERE id = $2", ['["2020-01-01"]',id]);
+  const body = { fields: {}, record_purchase: true };
+  assert.equal((await call('/api/foods/'+id,'PATCH',body)).status,200);
+  assert.equal((await call('/api/foods/'+id,'PATCH',body)).status,200);
+  const saved = (await call('/api/foods/'+id)).body;
+  assert.equal(saved.name,'另一台设备改名');
+  assert.equal(saved.modify_at.length,2);
+});
+
 test('rank-only PATCH does not count as repurchase; other saves append today once', async () => {
   const id = await create();
   await db.query('UPDATE foods SET modify_at = $1 WHERE id = $2', [JSON.stringify(['2020-01-01']), id]);
