@@ -25,7 +25,7 @@ case "$2" in
       partial) printf 'PASS first\n' > "$directory/result.txt"; exit 0 ;;
       timeout) exec /bin/sleep 60 ;;
       smoke-pass|smoke-blank|smoke-retry)
-        for name in 00-login 01-history 02-detail 02a-category 02b-taste 02c-ingredients 03-ocr 04-record 05-map-china 06-map-europe 07-province 07-rank 08a-syncing 08b-stopped 08-settings 09-seasonal 10-seasonal-starts 11-fruit-detail; do
+        for name in 00-login 01-history 02-detail 02a-category 02b-taste 02c-ingredients 03-ocr 04-record 05-map-china 06-map-europe 07-province 07-rank 08a-syncing 08b-stopped 08-settings 08c-unchanged 09-seasonal 10-seasonal-starts 11-fruit-detail; do
           : > "$directory/now-$name"
         done
         for ((i=0; i<1000; i++)); do

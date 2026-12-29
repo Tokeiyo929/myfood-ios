@@ -392,12 +392,24 @@ final class DetailViewModel {
             "companions": companions.trimmingCharacters(in: .whitespacesAndNewlines),
             "comment": newComments,
         ]
-        // 仅编辑评论等其他字段时，保留早期记录的多类别和混合原料数据。
-        if selectedCategory == savedForm["category"] as? String, f["categories"] is [String] {
-            fields["categories"] = f["categories"]
+        // 用用户实际看见的初始表单做比较，避免把旧记录中未展示的类别、口味等覆盖成默认值。
+        let keys = ["brand_name": "brand", "origin_country": "origin", "worth_it": "worth",
+                    "nutrition_flags": "flags", "weight_g": "weight", "categories": "category",
+                    "comment": "comments"]
+        var values = formValues
+        values["comments"] = newComments
+        fields = fields.filter { key, _ in
+            let field = keys[key] ?? key
+            guard let before = savedForm[field], let after = values[field] else { return true }
+            return !SyncDiff.jsonEqual(before, after)
         }
-        if let original = savedForm["ingredients"], SyncDiff.jsonEqual(original, ingredients), f["ingredients"] is [Any] {
-            fields["ingredients"] = f["ingredients"]
+        if fields.isEmpty {
+            // 隔日再次保存只记复购，不覆盖其他设备修改的表单字段。
+            guard !OfflineStore.isToday(f) else {
+                toast = "没有新修改"
+                onSaved?()
+                return
+            }
         }
         let id = recordId
         voice.cancel()

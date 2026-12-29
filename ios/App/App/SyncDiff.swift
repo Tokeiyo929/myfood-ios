@@ -6,7 +6,96 @@ import Foundation
 //   本地 records 缓存 + 离线队列 = 工作区（ours）
 //   暂存 remote.json = 静默拉取的远端现状（theirs，只存不应用，等同 git fetch）
 // ↑pendingCount = 本地待推送；↓ = 远端新增/变化/删除；⚠ = 同一条记录两边都改（整条二选一解决）。
-// 数据量小（百级记录），全量拉取 + 快照对比即可获得精确语义（快照有、拉取没有 = 远端已删），无需服务端版本号。
+// 只有首轮基线允许按缺失判断删除。增量中仅采纳服务端显式删除的 ID。
+
+struct FoodChanges {
+    static let storageError = APIError(message: "同步数据写入失败，请检查本机存储空间")
+    static let checkpoint = "food-sync-v1.json"
+    let full: Bool
+    var epoch: String
+    var cursor: Int
+    var items: [[String: Any]] = []
+    var deleted = Set<Int>()
+    var categories: [[String: Any]]?
+    var count: Int { items.count + deleted.count }
+    var hasChanges: Bool { full || count > 0 || categories != nil }
+
+    static func savedCursor() -> (String, Int)? {
+        guard let state = OfflineStore.loadJSON(name: checkpoint) as? [String: Any],
+              let epoch = state["epoch"] as? String, UUID(uuidString: epoch) != nil,
+              let cursor = state["cursor"] as? Int, cursor > 0,
+              ["records.json", "synced.json", "categories.json"].allSatisfy({
+                  FileManager.default.fileExists(atPath: OfflineStore.dir.appendingPathComponent($0).path)
+              }) else { return nil }
+        return (epoch, cursor)
+    }
+
+    func commitCursor() throws {
+        guard OfflineStore.saveJSONSync(["epoch": epoch, "cursor": cursor], name: Self.checkpoint)
+        else { throw Self.storageError }
+    }
+
+    @MainActor
+    static func pull(progress: (Int, Int) -> Void) async throws -> FoodChanges {
+        let saved = savedCursor()
+        do { return try await download(from: saved, progress: progress) }
+        catch let error as APIError where error.statusCode == 409 && saved != nil {
+            // 仅数据库明确拒绝旧游标时才重建，普通断网或鉴权失败不得回退全量。
+            return try await download(from: nil, progress: progress)
+        }
+    }
+
+    @MainActor
+    private static func download(from saved: (String, Int)?, progress: (Int, Int) -> Void) async throws -> FoodChanges {
+        let start = saved?.1 ?? 0
+        var batch = FoodChanges(full: saved == nil, epoch: saved?.0 ?? "", cursor: start)
+        var updated: [Int: [String: Any]] = [:]
+        let invalid = APIError(message: "增量数据不完整，请重试")
+        var previousHead = start
+        while true {
+            try Task.checkCancellation()
+            var path = "/api/food-sync?after=\(batch.cursor)"
+            if !batch.epoch.isEmpty { path += "&epoch=" + batch.epoch }
+            let response = try await API.request(path)
+            try Task.checkCancellation()
+            guard let epoch = response["epoch"] as? String, UUID(uuidString: epoch) != nil,
+                  batch.epoch.isEmpty || batch.epoch == epoch,
+                  let cursor = response["cursor"] as? Int, cursor >= batch.cursor,
+                  let head = response["head"] as? Int, head >= previousHead, cursor <= head,
+                  let more = response["more"] as? Bool, more == (cursor < head),
+                  let items = response["items"] as? [[String: Any]],
+                  let deleted = response["deleted"] as? [Int] else { throw invalid }
+            var pageIDs = Set<Int>()
+            for item in items {
+                guard let id = item["id"] as? Int, id > 0, pageIDs.insert(id).inserted,
+                      item["name"] is String, item["modify_at"] is [String] else { throw invalid }
+                batch.deleted.remove(id)
+                updated[id] = item
+            }
+            for id in deleted {
+                guard id > 0, pageIDs.insert(id).inserted else { throw invalid }
+                updated.removeValue(forKey: id)
+                batch.deleted.insert(id)
+            }
+            if let raw = response["categories"] {
+                guard let categories = raw as? [[String: Any]], categories.allSatisfy({ $0["name"] is String })
+                else { throw invalid }
+                batch.categories = categories
+            }
+            let received = pageIDs.count + (response["categories"] == nil ? 0 : 1)
+            guard received <= cursor - batch.cursor,
+                  received > 0 || (!more && cursor == batch.cursor) else { throw invalid }
+            previousHead = head
+            batch.cursor = cursor
+            batch.epoch = epoch
+            progress(cursor - start, head - start)
+            if !more { break }
+        }
+        guard !batch.full || batch.categories != nil else { throw invalid }
+        batch.items = Array(updated.values)
+        return batch
+    }
+}
 
 struct SyncFieldDiff: Identifiable {
     let key: String      // 字段 key（展示名见 SyncDiff.fieldLabel）
@@ -49,42 +138,65 @@ enum SyncDiff {
                                  "origin_country", "manufacturer",
                                  "nutrition_flags", "weight_g", "companions"]
 
-    // MARK: 静默拉取远端存暂存（git fetch）；失败静默，保持现有 diff 状态
+    // 在线编辑成功时快照会变化。若下载期间发生写入，不用较早的响应覆盖它。
+    private(set) static var generation = 0
 
-    @MainActor
-    static func fetchRemote(progress: (@MainActor (Int, Int) -> Void)? = nil) async throws -> [[String: Any]] {
-        // 冷启动时配置可能还在加载。服务端会限制每页数量，无需阻塞在另一个任务上。
-        let foods = try await API.getAllFoods(limit: AppConfig.shared?.maxPageSize ?? 50, progress: progress)
-        try Task.checkCancellation()
-        initializeSnapshotIfMissing(foods: foods)
-        stashRemote(foods: foods)
-        return foods
+    static func apply(_ batch: FoodChanges) throws -> SyncDiffState {
+        if !batch.hasChanges { return compute() }
+        // 上次未解决的冲突保存在本机。无关变更不覆盖它们，更新版本则替换相应冲突。
+        var candidates = batch.items
+        var deleted = batch.deleted
+        if !batch.full, let stash = OfflineStore.loadJSON(name: stashFile) as? [String: Any],
+           let gone = stash["deleted"] as? [Int] {
+            let changed = Set(batch.items.compactMap { $0["id"] as? Int }).union(deleted)
+            candidates += (stash["foods"] as? [[String: Any]] ?? []).filter {
+                guard let id = $0["id"] as? Int else { return false }
+                return !changed.contains(id)
+            }
+            deleted.formUnion(gone.filter { !changed.contains($0) })
+        }
+        let diff = compute(remote: candidates, deleted: batch.full ? nil : deleted)
+        try OfflineStore.applySync(batch)
+        if batch.full || batch.count > 0 {
+            guard rebuildSnapshot(foods: batch.items, deleted: batch.full ? nil : batch.deleted) else {
+                throw FoodChanges.storageError
+            }
+        }
+        let conflicts = diff.conflictIds
+        if !conflicts.isEmpty {
+            let unresolved = candidates.filter { conflicts.contains($0["id"] as? Int ?? 0) }
+            let gone = conflicts.intersection(diff.remoteDeletedIds)
+            guard OfflineStore.saveJSONSync(["foods": unresolved, "deleted": Array(gone)], name: stashFile)
+            else { throw FoodChanges.storageError }
+        } else {
+            clearStash()
+        }
+        try batch.commitCursor()
+        return diff
     }
 
     // MARK: 快照与暂存存取
 
-    static func hasSnapshot() -> Bool { OfflineStore.loadJSON(name: snapshotFile) != nil }
-
-    // 升级首启迁移：无快照时以当前远端为 base（在途修改仍由离线队列表示，一次性放弃对其的冲突检测）
-    static func initializeSnapshotIfMissing(foods: [[String: Any]]) {
-        guard !hasSnapshot() else { return }
-        rebuildSnapshot(foods: foods)
-    }
-
     // 同步完成后以服务端真值重建快照；仍有未推送改动（待重试/冲突待解决）的记录保留旧基线，
     // 否则其冲突基线被覆盖，下次 compute 不再报 ⚠，drain 会静默推平本地改动
-    static func rebuildSnapshot(foods: [[String: Any]]) {
+    @discardableResult
+    static func rebuildSnapshot(foods: [[String: Any]], deleted: Set<Int>? = nil) -> Bool {
         let dirtyFoods = localDirtyFoodIds()
         let prevFoods = snapshotFoods()
         var f: [String: Any] = [:]
+        if let deleted {
+            for (id, rec) in prevFoods where !deleted.contains(id) || dirtyFoods.contains(id) {
+                f[String(id)] = rec
+            }
+        }
         for r in foods {
             guard let id = r["id"] as? Int else { continue }
-            if dirtyFoods.contains(id), let prev = prevFoods[id] { f[String(id)] = prev } else { f[String(id)] = normalizeFood(r) }
+            if !dirtyFoods.contains(id) { f[String(id)] = normalizeFood(r) }
         }
         for id in dirtyFoods where f[String(id)] == nil { // 远端已删但本地有未推送改动：保留旧基线，维持 ⚠ 可见
             if let prev = prevFoods[id] { f[String(id)] = prev }
         }
-        saveSnapshot(foods: f)
+        return saveSnapshot(foods: f)
     }
 
     static func stashRemote(foods: [[String: Any]]) {
@@ -187,10 +299,12 @@ enum SyncDiff {
 
     // MARK: 三方对比
 
-    static func compute(remote: [[String: Any]]? = nil) -> SyncDiffState {
+    static func compute(remote: [[String: Any]]? = nil, deleted: Set<Int>? = nil) -> SyncDiffState {
         var st = SyncDiffState()
         st.pendingCount = OfflineStore.pendingCount()
-        guard let stashFoods = remote ?? ((OfflineStore.loadJSON(name: stashFile) as? [String: Any])?["foods"] as? [[String: Any]]) else { return st }
+        let stash = remote == nil ? OfflineStore.loadJSON(name: stashFile) as? [String: Any] : nil
+        guard let stashFoods = remote ?? (stash?["foods"] as? [[String: Any]]) else { return st }
+        let removed = deleted ?? (stash?["deleted"] as? [Int]).map { Set($0) }
         let baseFoods = snapshotFoods()
         let remoteFoodsById = Dictionary(stashFoods.compactMap { r in (r["id"] as? Int).map { ($0, r) } },
                                          uniquingKeysWith: { _, n in n })
@@ -218,7 +332,12 @@ enum SyncDiff {
                 st.remoteChangedIds.append(id) // 远端新增
             }
         }
-        for id in baseFoods.keys where remoteFoodsById[id] == nil { st.remoteDeletedIds.append(id) }
+        if let removed {
+            let targets = Set(OfflineStore.pendingMutations().compactMap(\.serverId))
+            st.remoteDeletedIds = removed.filter { baseFoods[$0] != nil || targets.contains($0) }.sorted()
+        } else {
+            for id in baseFoods.keys where remoteFoodsById[id] == nil { st.remoteDeletedIds.append(id) }
+        }
 
         // 冲突 = 本地有未推送改动 ∩ 远端有变化（含删除）；双方都删除不算冲突（意图一致）
         for id in (Set(st.remoteChangedIds).union(st.remoteDeletedIds)).intersection(dirty).sorted() {
@@ -291,6 +410,14 @@ enum SyncDiff {
         let stashFoods = stashRaw?["foods"] as? [[String: Any]] ?? []
         let remote = stashFoods.first { ($0["id"] as? Int) == conflict.id }
         let remoteGone = remote == nil
+        defer {
+            if let gone = stashRaw?["deleted"] as? [Int] {
+                let remaining = stashFoods.filter { $0["id"] as? Int != conflict.id }
+                let missing = gone.filter { $0 != conflict.id }
+                if remaining.isEmpty && missing.isEmpty { clearStash() }
+                else { OfflineStore.saveJSONSync(["foods": remaining, "deleted": missing], name: stashFile) }
+            }
+        }
 
         switch choice {
         case .remote:
@@ -300,8 +427,10 @@ enum SyncDiff {
             }
             if let remote {
                 OfflineStore.upsertRecord(remote) // 覆盖/恢复为远端内容
+                snapshotUpsertFood(remote)
             } else {
                 OfflineStore.removeRecord(id: conflict.id)
+                snapshotRemoveFood(id: conflict.id)
             }
             SyncLog.append(kind: "conflict", target: conflict.name,
                            detail: remoteGone ? "采用远端版本（接受删除）" : "采用远端版本", status: "synced")
@@ -417,8 +546,10 @@ enum SyncDiff {
         return out
     }
 
-    private static func saveSnapshot(foods: [String: Any]) {
-        OfflineStore.saveJSONSync(["foods": foods], name: snapshotFile)
+    @discardableResult
+    private static func saveSnapshot(foods: [String: Any]) -> Bool {
+        generation &+= 1
+        return OfflineStore.saveJSONSync(["foods": foods], name: snapshotFile)
     }
 }
 

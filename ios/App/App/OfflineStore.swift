@@ -123,11 +123,15 @@ enum OfflineStore {
     }
 
     // stash/快照这类"写完即读"的文件走同步写，语义同 pending.json 的同步写先例
-    static func saveJSONSync(_ obj: Any, name: String) {
+    @discardableResult
+    static func saveJSONSync(_ obj: Any, name: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard JSONSerialization.isValidJSONObject(obj),
-              let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-        try? data.write(to: dirUnlocked().appendingPathComponent(name), options: .atomic)
+              let data = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+        do {
+            try data.write(to: dirUnlocked().appendingPathComponent(name), options: .atomic)
+            return true
+        } catch { return false }
     }
 
     private static func saveJSONUnlocked(_ obj: Any, name: String) {
@@ -175,14 +179,15 @@ enum OfflineStore {
 
     // 远端读取永远不能撤销正在等待同步的编辑或删除。分页只返回这一页的可见记录。
     @discardableResult
-    static func mergeRecords(_ items: [[String: Any]], replacingAll: Bool = false) -> [[String: Any]] {
+    static func mergeRecords(_ items: [[String: Any]], replacingAll: Bool = false,
+                             removing: Set<Int> = [], persist: Bool = true) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
         let pending = pendingList()
         let deleted = Set(pending.filter { $0.kind == "delete" }.compactMap(\.serverId))
         let edited = Set(pending.compactMap { $0.serverId ?? $0.localId })
         let local = records()
         var merged = replacingAll ? local.filter { $0.key < 0 || edited.contains($0.key) } : local
-        for id in deleted { merged.removeValue(forKey: id) }
+        for id in deleted.union(removing.subtracting(edited)) { merged.removeValue(forKey: id) }
         var visible: [[String: Any]] = []
         for item in items {
             guard let id = item["id"] as? Int, !deleted.contains(id) else { continue }
@@ -190,7 +195,8 @@ enum OfflineStore {
             merged[id] = value
             visible.append(value)
         }
-        if replacingAll || !items.isEmpty { persistRecords(merged) }
+        if !persist { recordsCache = merged }
+        else if replacingAll || !items.isEmpty { persistRecords(merged) }
         return visible
     }
 
@@ -204,6 +210,22 @@ enum OfflineStore {
 
     static func rebuildRecords(_ items: [[String: Any]]) {
         mergeRecords(items, replacingAll: true)
+    }
+
+    // 完整批次只写一次。增量中未出现的记录保持原状，待上传的本机改动优先。
+    static func applySync(_ batch: FoodChanges) throws {
+        flushIO()
+        if batch.full || !batch.items.isEmpty || !batch.deleted.isEmpty {
+            mergeRecords(batch.items, replacingAll: batch.full, removing: batch.deleted, persist: false)
+            var raw: [String: Any] = [:]
+            for item in cachedRecords(sorted: false) {
+                if let id = item["id"] as? Int { raw[String(id)] = item }
+            }
+            guard saveJSONSync(raw, name: "records.json") else { throw FoodChanges.storageError }
+        }
+        if let categories = batch.categories {
+            guard saveJSONSync(["items": categories], name: "categories.json") else { throw FoodChanges.storageError }
+        }
     }
 
     static func record(id: Int) -> [String: Any]? {
@@ -470,7 +492,9 @@ final class SyncProgress {
     var fraction: Double?
     var failure: String?
     var lastSuccess: Date?
-    var recordCount = 0
+    var downloaded = 0
+    var uploaded = 0
+    var categoriesChanged = false
 }
 
 @MainActor
@@ -562,49 +586,43 @@ enum SyncEngine {
         }
     }
 
-    private static func pull(_ stage: String) async throws -> [[String: Any]] {
-        advance(stage)
-        return try await SyncDiff.fetchRemote { count, total in
-            advance("\(stage) \(count)/\(total)", completed: count, total: total)
+    private static func pull(_ stage: String) async throws -> SyncDiffState {
+        for _ in 0..<2 {
+            advance(stage)
+            let generation = SyncDiff.generation
+            let batch = try await FoodChanges.pull { completed, total in
+                advance(total > 0 && stage == "检查云端变更" ? "下载增量记录" : stage, completed: completed, total: total)
+            }
+            try Task.checkCancellation()
+            guard generation == SyncDiff.generation else { continue }
+            if batch.hasChanges { advance("保存变更") }
+            let diff = try SyncDiff.apply(batch)
+            progress.downloaded += batch.count
+            progress.categoriesChanged = progress.categoriesChanged || batch.categories != nil
+            return diff
         }
+        throw APIError(message: "下载期间有新修改，请重试")
     }
 
     private static func synchronizeOnce(manual: Bool) async throws {
-        var foods = try await pull("下载记录")
-        let diff = SyncDiff.compute(remote: foods)
-        let hasConflicts = !diff.conflicts.isEmpty
-        let shouldUpload = diff.pendingCount > 0 && !(manual && hasConflicts)
-        var uploadedCount = 0
-        if shouldUpload {
-            try Task.checkCancellation()
-            uploadedCount = try await replay(conflictIds: diff.conflictIds)
-            try Task.checkCancellation()
-            if uploadedCount > 0 { foods = try await pull("核对上传结果") }
-        }
-
-        // 无写入时直接使用刚拉取的完整列表。先提交记录，类别服务故障不回滚主同步。
-        try Task.checkCancellation()
-        advance("保存记录")
-        OfflineStore.rebuildRecords(foods)
-        SyncDiff.rebuildSnapshot(foods: foods)
-        if OfflineStore.pendingCount() == 0 {
-            SyncDiff.clearStash()
-            progress.lastSuccess = Date()
-            progress.recordCount = foods.count
-        }
-        if manual || diff.remoteChangeCount > 0 || uploadedCount > 0 {
-            NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
-        }
-        if manual && !hasConflicts {
-            advance("更新类别", timeout: .seconds(10))
-            do {
-                let cats = try await API.getCategories()
-                if let items = cats["items"] as? [[String: Any]] { OfflineStore.saveCategories(items) }
-            } catch {
-                progress.failure = Task.isCancelled && !timedOut
-                    ? "记录已同步，已停止更新类别"
-                    : "记录已同步，类别更新失败，请重试"
+        progress.downloaded = 0
+        progress.uploaded = 0
+        progress.categoriesChanged = false
+        defer {
+            if progress.downloaded > 0 || progress.categoriesChanged || progress.uploaded > 0 {
+                NotificationCenter.default.post(name: .myfoodDataSynced, object: nil)
             }
+        }
+        let diff = try await pull(FoodChanges.savedCursor() == nil ? "首次同步记录" : "检查云端变更")
+        if diff.pendingCount > 0 && !(manual && !diff.conflicts.isEmpty) {
+            try Task.checkCancellation()
+            progress.uploaded = try await replay(conflictIds: diff.conflictIds)
+            try Task.checkCancellation()
+            // 只取刚才写入和期间并发修改的增量。
+            if progress.uploaded > 0 { _ = try await pull("核对上传结果") }
+        }
+        if OfflineStore.pendingCount() == 0 {
+            progress.lastSuccess = Date()
         }
     }
 

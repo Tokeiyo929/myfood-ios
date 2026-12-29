@@ -160,7 +160,10 @@ enum API {
         guard let id = result["id"] as? Int, id > 0 else { throw APIError(message: "服务器未返回记录 ID") }
         return result
     }
-    static func updateFoodDetails(_ id: Int, fields: [String: Any]) async throws -> [String: Any] { try await request("/api/foods/\(id)", method: "PATCH", body: ["fields": fields]) }
+    static func updateFoodDetails(_ id: Int, fields: [String: Any]) async throws -> [String: Any] {
+        let body: [String: Any] = fields.isEmpty ? ["record_purchase": true, "fields": fields] : ["fields": fields]
+        return try await request("/api/foods/\(id)", method: "PATCH", body: body)
+    }
     static func deleteFood(_ id: Int) async throws -> [String: Any] { try await request("/api/foods/\(id)", method: "DELETE") }
 }
 

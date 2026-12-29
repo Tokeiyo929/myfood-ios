@@ -29,10 +29,10 @@ final class FoodMapViewModel {
     func onAppear() {
         guard needsRefresh else { return }
         needsRefresh = false
-        Task { await loadData() }
+        Task { await loadData(refresh: false) }
     }
 
-    func loadData() async {
+    func loadData(refresh: Bool = true) async {
         guard !loading else { return }
         loading = true
         needsRefresh = false
@@ -40,32 +40,17 @@ final class FoodMapViewModel {
         var foods: [[String: Any]] = []
         var catItems: [[String: Any]] = []
         var offline = false
-        do {
-            let config = try await AppConfig.load()
-            async let categories = API.getCategories()
-            let remote = try await API.getAllFoods(limit: config.maxPageSize)
-            let catResult = try await categories
-            guard !Task.isCancelled else { return }
-            OfflineStore.rebuildRecords(remote)
-            foods = OfflineStore.cachedRecords(sorted: false)
-            catItems = catResult["items"] as? [[String: Any]] ?? []
-            OfflineStore.saveCategories(catItems)
-        } catch {
-            guard isNetworkError(error) else {
-                statusText = error.localizedDescription
-                needsRefresh = true
-                return
-            }
-            // 断网兜底：本地缓存继续可用
-            let cachedFoods = OfflineStore.cachedRecords()
-            let cachedCats = OfflineStore.cachedCategories()
-            guard !cachedFoods.isEmpty || !cachedCats.isEmpty else {
+        // 地图复用美食同步的完整本地库，避免再次下载全部记录和类别。
+        if refresh || FoodChanges.savedCursor() == nil { await SyncEngine.automatic() }
+        guard !Task.isCancelled else { return }
+        foods = OfflineStore.cachedRecords(sorted: false)
+        catItems = OfflineStore.cachedCategories()
+        if SyncEngine.progress.failure != nil {
+            guard !foods.isEmpty || !catItems.isEmpty else {
                 statusText = "地图数据加载失败"
                 needsRefresh = true
                 return
             }
-            foods = cachedFoods
-            catItems = cachedCats
             offline = true
         }
         var visited: Set<String> = []

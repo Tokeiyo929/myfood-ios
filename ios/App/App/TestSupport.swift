@@ -54,6 +54,42 @@ enum TestFixture {
     static var foods: [[String: Any]] = []
     static var requests: [URLRequest] = []
 
+    private static var epoch = UUID().uuidString
+    private static var revision = 1
+    private static var previous: [Int: [String: Any]] = [:]
+    private static var versions = [0: 1]
+    static var lastPatchKeys = Set<String>()
+    static var receivedRows = 0
+    private static let categories = [["name": "北京烤鸭", "parentcategories": "北京市"],
+                                     ["name": "四川火锅", "parentcategories": "四川省"],
+                                     ["name": "广东早茶", "parentcategories": "广东省"],
+                                     ["name": "新疆大盘鸡", "parentcategories": "新疆维吾尔自治区"],
+                                     ["name": "苏式面点", "parentcategories": "江苏省"]]
+
+    private static func changes(_ url: URL) -> (Int, Any) {
+        let args = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems ?? []
+        let after = Int(args.first { $0.name == "after" }?.value ?? "0")!
+        if after > 0 && args.first(where: { $0.name == "epoch" })?.value != epoch {
+            return (409, ["error": "sync_reset"])
+        }
+        let current = Dictionary(uniqueKeysWithValues: foods.map { ($0["id"] as! Int, $0) })
+        for id in Set(current.keys).union(previous.keys).sorted() {
+            if let old = previous[id], let new = current[id], SyncDiff.recordEqual(old, new) { continue }
+            revision += 1
+            versions[id] = revision
+        }
+        previous = current
+        let page = versions.filter { $0.value > after }.sorted { $0.value < $1.value }.prefix(50)
+        let cursor = page.last?.value ?? after
+        let items = page.compactMap { current[$0.key] }
+        let deleted = page.map { $0.key }.filter { $0 > 0 && current[$0] == nil }
+        receivedRows += items.count
+        var response: [String: Any] = ["epoch": epoch, "cursor": cursor, "head": revision, "more": cursor < revision,
+                                        "items": items, "deleted": deleted]
+        if after == 0 { response["categories"] = categories }
+        return (200, response)
+    }
+
     static func install() {
         lock.lock()
         defer { lock.unlock() }
@@ -85,6 +121,12 @@ enum TestFixture {
                     "image_path": noImage ? "" : "myfood/fixture-\(id).jpg",
                     "image_metadata": ["taken_at": "2026:11:03 12:00:00"], "modify_at": ["2026-11-03"]] as [String: Any]
         }
+        epoch = UUID().uuidString
+        revision = 1
+        versions = [0: 1]
+        previous = [:]
+        lastPatchKeys = []
+        receivedRows = 0
         requests = []
         FixtureProtocol.responseDelay = { _ in 0 }
         FixtureProtocol.handler = respond
@@ -106,13 +148,8 @@ enum TestFixture {
             return (401, ["ok": false])
         }
         if url.path == "/api/config" { return (200, config) }
-        if url.path == "/api/categories" {
-            return (200, ["items": [["name": "北京烤鸭", "parentcategories": "北京市"],
-                                     ["name": "四川火锅", "parentcategories": "四川省"],
-                                     ["name": "广东早茶", "parentcategories": "广东省"],
-                                     ["name": "新疆大盘鸡", "parentcategories": "新疆维吾尔自治区"],
-                                     ["name": "苏式面点", "parentcategories": "江苏省"]]])
-        }
+        if url.path == "/api/food-sync" && method == "GET" { return changes(url) }
+        if url.path == "/api/categories" { return (200, ["items": categories]) }
         if url.path == "/api/ingredients", method == "POST" { return (200, ["ok": true]) }
         // multipart 上传不做 JSON 解析，直接返回固定路径
         if url.path == "/api/upload", method == "POST" { return (200, ["path": "myfood/smoke-test.jpg", "metadata": [:]]) }
@@ -161,6 +198,7 @@ enum TestFixture {
             switch method {
             case "GET": return (200, foods[index])
             case "PATCH":
+                lastPatchKeys = Set((body["fields"] as? [String: Any] ?? [:]).keys)
                 for (key, value) in body["fields"] as? [String: Any] ?? body {
                     if key == "worth_it" { foods[index][key] = (value as? Bool).map { $0 ? "yes" : "no" } ?? "" }
                     else { foods[index][key] = value }
@@ -550,8 +588,8 @@ enum CoreRegression {
         OfflineStore.wipeAll()
         let beforeAuto = TestFixture.requests.count
         await SyncEngine.automatic()
-        let autoReads = TestFixture.requests.dropFirst(beforeAuto).filter { $0.url?.path == "/api/foods" }
-        report(autoReads.count == 2 && OfflineStore.cachedRecords().count == 80, "无写入自动同步仅拉取一轮两页")
+        let autoReads = TestFixture.requests.dropFirst(beforeAuto).filter { $0.url?.path == "/api/food-sync" }
+        report(autoReads.count == 2 && OfflineStore.cachedRecords().count == 80, "首次自动同步建立完整基线")
         OfflineStore.enqueue(.patch(serverId: 10, fields: ["name": "保留修改"]))
         FixtureProtocol.handler = { request in
             if request.httpMethod == "GET" { return (503, ["error": "读取失败"]) }
@@ -583,7 +621,7 @@ enum CoreRegression {
         async let manual: Void = SyncEngine.synchronize(manual: true)
         async let automatic: Void = SyncEngine.automatic()
         _ = await (manual, automatic)
-        report(TestFixture.requests.filter { $0.url?.path == "/api/foods" }.count == 2
+        report(TestFixture.requests.filter { $0.url?.path == "/api/food-sync" }.count == 2
                && !SyncEngine.progress.running && SyncEngine.progress.failure == nil,
                "设置和启动同步重叠只拉一轮，不重复检查")
         let pending = PendingMutation.patch(serverId: 10, fields: ["name": "恢复后上传"])
@@ -616,17 +654,69 @@ enum CoreRegression {
         report(SyncEngine.progress.failure == nil && OfflineStore.pendingCount() == 0
                && OfflineStore.record(id: 10)?["name"] as? String == "恢复后上传"
                && SyncLog.entries().first?.status == "synced", "停止后重试可以上传并确认本地和远端一致")
-        FixtureProtocol.handler = { request in
-            if request.url?.path == "/api/categories" { return (503, ["error": "暂时不可用"]) }
-            return try TestFixture.respond(request)
-        }
-        TestFixture.foods[0]["name"] = "更新后"
         let before = TestFixture.requests.count
+        let rows = TestFixture.receivedRows
+        await SyncEngine.synchronize(manual: true)
+        let idle = TestFixture.requests.dropFirst(before)
+        report(idle.count == 1 && idle.first?.url?.path == "/api/food-sync"
+               && idle.first?.httpMethod == "GET" && TestFixture.receivedRows == rows
+               && SyncEngine.progress.downloaded == 0 && SyncEngine.progress.uploaded == 0,
+               "无变化只发一次游标请求，下载零条记录、上传零项、无需类别请求")
+        TestFixture.foods[0]["name"] = "更新后"
+        TestFixture.foods.removeAll { $0["id"] as? Int == 2 }
         await SyncEngine.synchronize(manual: true)
         report(OfflineStore.record(id: 1)?["name"] as? String == "更新后"
-               && SyncEngine.progress.failure?.contains("类别") == true
-               && TestFixture.requests.dropFirst(before).filter { $0.url?.path == "/api/foods" }.count == 2,
-               "没有待传修改只读一轮，类别失败不影响记录提交")
+               && OfflineStore.record(id: 2) == nil && OfflineStore.cachedRecords().count == 79
+               && TestFixture.receivedRows == rows + 1 && SyncEngine.progress.downloaded == 2,
+               "只取一条修改和一个删除标记，其余记录保留")
+        let beforePush = TestFixture.requests.count
+        OfflineStore.enqueue(.patch(serverId: 3, fields: ["name": "只传这一条"]))
+        await SyncEngine.synchronize(manual: true)
+        let changes = Array(TestFixture.requests.dropFirst(beforePush))
+        report(changes.map { $0.httpMethod ?? "" } == ["GET","PATCH","GET"]
+               && changes[1].url?.path == "/api/foods/3"
+               && TestFixture.receivedRows == rows + 2 && SyncEngine.progress.uploaded == 1
+               && OfflineStore.record(id: 3)?["name"] as? String == "只传这一条",
+               "单条离线修改只推一次，确认时只拉回一条")
+        let checkpoint = FoodChanges.savedCursor()?.1
+        for i in 0..<60 { TestFixture.foods[i]["brand_name"] = "批量更新" }
+        var calls = 0
+        FixtureProtocol.handler = { request in
+            calls += 1
+            if calls == 2 { return (503, ["error": "第二页失败"]) }
+            return try TestFixture.respond(request)
+        }
+        await SyncEngine.automatic()
+        report(SyncEngine.progress.failure != nil && FoodChanges.savedCursor()?.1 == checkpoint
+               && OfflineStore.record(id: 3)?["brand_name"] as? String != "批量更新",
+               "增量中途失败不提前写缓存或推进游标")
+        FixtureProtocol.handler = TestFixture.respond
+        await SyncEngine.automatic()
+        report(SyncEngine.progress.downloaded == 60 && OfflineStore.record(id: 3)?["brand_name"] as? String == "批量更新",
+               "中断后从原游标继续获得全部变更")
+        var local = OfflineStore.record(id: 3)!
+        local["name"] = "本地编辑"
+        OfflineStore.upsertRecord(local)
+        OfflineStore.enqueue(.patch(serverId: 3, fields: ["name": "本地编辑"]))
+        TestFixture.foods[1]["name"] = "远端编辑"
+        await SyncEngine.automatic()
+        let beforeConflictCheck = TestFixture.receivedRows
+        await SyncEngine.automatic()
+        report(TestFixture.receivedRows == beforeConflictCheck, "未解决冲突保存在本机，无需反复下载")
+        let conflicts = SyncDiff.compute().conflicts
+        report(conflicts.map(\.id) == [3] && OfflineStore.pendingCount() == 1
+               && OfflineStore.record(id: 3)?["name"] as? String == "本地编辑",
+               "连续增量同步不能绕过双端冲突")
+        if let conflict = conflicts.first { SyncDiff.resolve(conflict, choice: .remote) }
+        await SyncEngine.automatic()
+        report(SyncDiff.compute().conflicts.isEmpty && OfflineStore.pendingCount() == 0
+               && OfflineStore.record(id: 3)?["name"] as? String == "远端编辑",
+               "解决冲突后可继续推进游标")
+        TestFixture.install()
+        await SyncEngine.automatic()
+        report(SyncEngine.progress.failure == nil && OfflineStore.cachedRecords().count == 80
+               && TestFixture.requests.first?.url?.query?.contains("epoch=") == true
+               && TestFixture.requests.count == 3, "服务端明确重置后自动重建基线")
     }
 }
 #endif

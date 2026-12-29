@@ -113,7 +113,18 @@ final class RemoteImageModel {
         }
         guard !url.isFileURL else { return nil }
         do {
-            let (data, response) = try await API.session.data(from: url)
+            var (data, response) = try await API.session.data(from: url)
+            // 增量同步不会替未改动的旧记录续签。仅在没有缓存且签名失效时刷新对应记录的图片地址。
+            if (response as? HTTPURLResponse)?.statusCode == 403,
+               url.query?.contains("q-sign-time=") == true,
+               let id = OfflineStore.cachedRecords(sorted: false).first(where: {
+                   API.imageUrl($0["image_path"] as? String)?.path == url.path
+               })?["id"] as? Int, id > 0 {
+                let item = try await API.getFoodById(id)
+                guard let renewed = API.imageUrl(item["image_path"] as? String), renewed.path == url.path,
+                      renewed.scheme == "https", renewed.host == url.host else { return nil }
+                (data, response) = try await API.session.data(from: renewed)
+            }
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
             let decoded = await Task.detached(priority: .utility) {
                 OfflineStore.cacheImage(data, for: url)

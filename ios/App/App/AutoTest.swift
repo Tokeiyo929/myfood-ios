@@ -191,6 +191,11 @@ enum AutoTest {
         detail.saveDetail()
         try await waitUntil { !detail.saving }
         check(!detail.hasUnsavedChanges, "保存后重置切换提醒")
+        check(TestFixture.lastPatchKeys == ["comment"], "只编辑评论时仅上传评论字段")
+        let requestCount = TestFixture.requests.count
+        detail.saveDetail()
+        try await waitUntil { !detail.saving }
+        check(TestFixture.requests.count == requestCount, "当天无变化再次保存不上传")
         var saved = try await API.getFoodById(80)
         check(saved["comment"] as? [String] == ["B编辑", "C"], "编辑评论保存覆盖原条目")
         detail.commentInput = "追加"

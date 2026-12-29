@@ -95,7 +95,12 @@ enum SmokeTour {
         app.tab = .settings
         #if DEBUG
         // 故意延迟第二页，在模拟器中验证进度、停止和再次同步。
-        FixtureProtocol.responseDelay = { $0.url?.query?.contains("page=2&") == true ? 160 : 0 }
+        for i in 0..<55 { TestFixture.foods[i]["brand_name"] = "同步测试" }
+        guard let baseline = FoodChanges.savedCursor()?.1 else { throw APIError(message: "地图未建立同步基线") }
+        FixtureProtocol.responseDelay = { request in
+            guard request.url?.path == "/api/food-sync" else { return 0 }
+            return request.url?.query?.hasPrefix("after=\(baseline)&") == true ? 0 : 160
+        }
         SyncEngine.testTimeout = .seconds(140)
         let stalled = Task { @MainActor in await SyncEngine.synchronize(manual: true) }
         try await waitUntil("显示分页进度") { SyncEngine.progress.running && SyncEngine.progress.fraction != nil }
@@ -117,6 +122,11 @@ enum SmokeTour {
         }
         try await Task.sleep(for: .milliseconds(500))
         try await shot("08-settings")
+        await SyncEngine.synchronize(manual: true)
+        guard SyncEngine.progress.failure == nil, SyncEngine.progress.downloaded == 0,
+              SyncEngine.progress.uploaded == 0 else { throw APIError(message: "空同步不应重复传输记录") }
+        try await Task.sleep(for: .milliseconds(500))
+        try await shot("08c-unchanged")
 
         // 09 从底部时令页查看当月，再切换七月，打开水果详情。
         app.tab = .seasonal

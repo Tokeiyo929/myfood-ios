@@ -11,7 +11,11 @@ final class SettingsViewModel {
         if !diff.conflicts.isEmpty { return "有 \(diff.conflicts.count) 条记录需要选择保留版本" }
         if diff.hasDiff { return "有修改待同步" }
         if let date = progress.lastSuccess {
-            return "\(date.formatted(date: .omitted, time: .shortened)) 已同步 · 共 \(progress.recordCount) 条记录"
+            let time = date.formatted(date: .omitted, time: .shortened)
+            if progress.downloaded == 0 && progress.uploaded == 0 {
+                return progress.categoriesChanged ? "\(time) 已更新类别" : "\(time) 已检查 · 没有新变更"
+            }
+            return "\(time) 已同步 · 收到 \(progress.downloaded) 条变更，上传 \(progress.uploaded) 项"
         }
         return "同步本机和云端的美食记录"
     }
