@@ -473,7 +473,8 @@ async function initSchema(sql) {
         a.state->'local_play_history_parts'->>(part->>'bvid') AS last_cid,
         a.state->'local_play_history'->>(part->>'bvid') AS last_played_epoch,
         COALESCE(a.state->'local_play_counts'->>(part->>'bvid'), '0') AS play_count,
-        COALESCE((a.state->'local_liked_bvids') ? (part->>'bvid'), false) AS liked
+        COALESCE((a.state->'local_liked_bvids') ? (part->>'bvid'), false) AS liked,
+        (a.state->'local_play_seconds'->>(part->>'bvid'))::double precision AS play_seconds
       FROM music_libraries a CROSS JOIN LATERAL jsonb_array_elements(a.state->'library') WITH ORDINALITY AS t(part, pos)
       ORDER BY a.id, part->>'bvid', pos;
     CREATE OR REPLACE VIEW music_library_playlists AS
@@ -503,7 +504,7 @@ function ensureSchema(sql) {
 
 // Music credentials are independent of Bilibili. Only the digest is stored.
 const musicFields = new Set([
-  "local_play_counts", "local_liked_bvids", "local_liked_titles", "local_liked_synced",
+  "local_play_counts", "local_play_seconds", "local_liked_bvids", "local_liked_titles", "local_liked_synced",
   "song_match_history", "local_bilibili_fav_bvids", "local_playlist_covers", "local_playlist_sort_keys",
   "local_playlists", "local_playlist_pins", "local_playlist_groups", "local_playlist_descriptions",
   "local_video_quality_qn", "local_cache_quota_mb", "local_audio_quality_id",
@@ -550,7 +551,7 @@ async function musicLibrary(request, sql, env) {
   for (const key of ["local_liked_bvids", "local_bilibili_fav_bvids"]) {
     if (key in state && !Array.isArray(state[key])) return json({ error: "invalid" }, 400);
   }
-  for (const key of ["local_playlists", "local_play_counts", "local_play_history"]) {
+  for (const key of ["local_playlists", "local_play_counts", "local_play_seconds", "local_play_history"]) {
     if (key in state && (!state[key] || typeof state[key] !== "object" || Array.isArray(state[key]))) {
       return json({ error: "invalid" }, 400);
     }
@@ -559,6 +560,7 @@ async function musicLibrary(request, sql, env) {
   if (("local_queue_snapshot" in state && (!Array.isArray(queue?.tracks) || !Number.isSafeInteger(queue.index)))
       || ("local_queue_cursor" in state && !Number.isSafeInteger(state.local_queue_cursor?.index))
       || Object.values(state.local_play_counts ?? {}).some(n => !Number.isSafeInteger(n) || n < 0)
+      || Object.values(state.local_play_seconds ?? {}).some(n => !Number.isFinite(n) || n < 0 || n > Number.MAX_SAFE_INTEGER)
       || Object.values(state.local_play_history ?? {}).some(n => !Number.isFinite(n) || Math.abs(n) > 253402300799)) {
     return json({ error: "invalid" }, 400);
   }

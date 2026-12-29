@@ -99,6 +99,7 @@ test('retired music routes keep older clients working without touching the datab
 test('music sync works without Bilibili, isolates keys and checks revisions', async () => {
   const url = '/api/music/state';
   const state = { library: [{ bvid: 'BV1d6Et6WE8E', cid: 42 }], local_play_counts: { BV1d6Et6WE8E: 7 },
+    local_play_seconds: { BV1d6Et6WE8E: 21.75 },
     local_playlists: { commute: ['BV1d6Et6WE8E'] }, local_search_history: ['test'] };
   const auth = { Authorization: 'Bearer ' + 'a'.repeat(64) };
   const other = { Authorization: 'Bearer ' + 'b'.repeat(64) };
@@ -109,7 +110,8 @@ test('music sync works without Bilibili, isolates keys and checks revisions', as
   for (const key of ['bilibili_sessdata', 'video_gravity', 'local_fav_subscriptions']) {
     assert.equal((await call(url, 'PUT', { revision: 0, state: { ...state, [key]: 'no' } }, auth)).status, 400);
   }
-  for (const fields of [{local_play_counts: {BV: 'x'}}, {local_play_history: []}, {local_queue_snapshot: {}}]) {
+  for (const fields of [{local_play_counts: {BV: 'x'}}, {local_play_seconds: []},
+    {local_play_seconds: {BV: -1}}, {local_play_seconds: {BV: '60'}}, {local_play_history: []}, {local_queue_snapshot: {}}]) {
     assert.equal((await call(url, 'PUT', { revision: 0, state: { ...state, ...fields } }, auth)).status, 400);
   }
   assert.equal((await call(url, 'PUT', { revision: 0, state }, auth)).body.revision, 1);
@@ -119,8 +121,8 @@ test('music sync works without Bilibili, isolates keys and checks revisions', as
   await db.query("UPDATE music_libraries SET state = jsonb_set(state, '{local_play_counts,BV1d6Et6WE8E}', '12')");
   assert.equal((await call(url, 'PUT', { revision: 2, state }, auth)).status, 409);
   assert.equal((await call(url, 'GET', undefined, auth)).body.state.local_play_counts.BV1d6Et6WE8E, 12);
-  assert.deepEqual((await db.query('SELECT video_id, play_count FROM music_library_songs')).rows,
-    [{ video_id: 'BV1d6Et6WE8E', play_count: '12' }]);
+  assert.deepEqual((await db.query('SELECT video_id, play_count, play_seconds FROM music_library_songs')).rows,
+    [{ video_id: 'BV1d6Et6WE8E', play_count: '12', play_seconds: 21.75 }]);
   assert.deepEqual((await db.query('SELECT playlist_name, tracks FROM music_library_playlists')).rows,
     [{ playlist_name: 'commute', tracks: ['BV1d6Et6WE8E'] }]);
   assert.deepEqual((await call(url + '?mid=123', 'GET', undefined, other)).body.state, {});
