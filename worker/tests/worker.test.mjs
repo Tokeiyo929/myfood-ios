@@ -247,6 +247,25 @@ test('first deployment indexes existing foods without changing their fields', as
   assert.deepEqual(result.body.items, [(await call('/api/foods/'+id)).body]);
 });
 
+test('origin map clients omit the legacy directory and rankings, older clients keep their data', async () => {
+  const headers = {'X-Food-View':'origin'};
+  const id = await create({origin_country:'福建省福州市'});
+  await call('/api/categories','POST',{items:[{name:'甜品',parentcategories:'四川省'}]});
+  const page = (await call('/api/food-sync','GET',undefined,headers)).body;
+  assert.equal(page.skippedDirectory,true);
+  assert.equal(page.categories,undefined);
+  for (const record of [page.items[0],(await call('/api/foods','GET',undefined,headers)).body.items[0],
+                        (await call('/api/foods/'+id,'GET',undefined,headers)).body]) {
+    assert.equal(record.origin_country,'福建省福州市');
+    assert.equal(record.categories,undefined);
+    assert.equal(record.category_rank,undefined);
+  }
+  assert.equal((await call(since(page),'GET',undefined,headers)).body.items.length,0);
+  assert.deepEqual((await call('/api/foods/'+id)).body.categories,['甜品']);
+  const created = await create({client_key:'no-category',categories:undefined});
+  assert.deepEqual((await call('/api/foods/'+created)).body.categories,[]);
+});
+
 test('food create/read, client_key idempotency and DELETE', async () => {
   const id = await create();
   assert.equal(await create({ name: '重试不覆盖' }), id);

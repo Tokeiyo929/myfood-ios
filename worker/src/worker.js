@@ -27,7 +27,7 @@ const EXIF_LIMITS = { ifdEntries: 64, gpsEntries: 32, asciiLength: 256 };
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Cleanup-Token, X-Owner-App",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Cleanup-Token, X-Owner-App, X-Food-View",
 };
 
 function calcGps(dv, base, gpsPtr, little) {
@@ -370,7 +370,7 @@ async function queryPage(sql, { columns, base, order, params, paging }) {
 }
 
 // 一条查询内读取版本和对应内容。每页只前进到已交付的变更，下一页可看到期间提交的写入。
-async function foodSync(sql, env, params) {
+async function foodSync(sql, env, params, originView) {
   const after = params.get("after") ?? "0";
   const epoch = params.get("epoch");
   if (!/^\d{1,16}$/.test(after) || !Number.isSafeInteger(Number(after)) ||
@@ -378,13 +378,13 @@ async function foodSync(sql, env, params) {
   const limit = CONFIG.pagination.max_page_size;
   await ensureSchema(sql);
   const rows = await sql.query(`SELECT clock.epoch, clock.revision, c.food_id, c.rev,
-      CASE WHEN c.food_id = 0 THEN (SELECT coalesce(json_agg(cat ORDER BY cat.id), '[]'::json)
+      CASE WHEN c.food_id = 0 AND $2::boolean THEN (SELECT coalesce(json_agg(cat ORDER BY cat.id), '[]'::json)
         FROM (SELECT id, name, parentcategories FROM categories) cat) END AS directory,
       ${FOOD_COLUMNS.split(", ").map(col => "f." + col).join(", ")}
     FROM food_sync_clock clock
     LEFT JOIN (SELECT food_id, rev FROM food_sync_changes WHERE rev > $1 ORDER BY rev LIMIT ${limit + 1}) c ON true
     LEFT JOIN foods f ON f.id = c.food_id
-    ORDER BY c.rev`, [after]);
+    ORDER BY c.rev`, [after, !originView]);
   const head = Number(rows[0].revision);
   if ((epoch && epoch !== rows[0].epoch) || Number(after) > head) return json({ error: "sync_reset" }, 409);
   const page = rows.slice(0, limit).filter(row => row.rev != null);
@@ -392,9 +392,12 @@ async function foodSync(sql, env, params) {
     head, more: rows.length > limit, items: [], deleted: [] };
   const updates = [];
   for (const { epoch, revision, food_id, rev, directory, ...record } of page) {
-    if (food_id === 0) result.categories = directory;
+    if (food_id === 0) {
+      if (originView) result.skippedDirectory = true;
+      else result.categories = directory;
+    }
     else if (record.id == null) result.deleted.push(food_id);
-    else updates.push(foodFromRow(env, record));
+    else updates.push(foodFromRow(env, record, originView));
   }
   result.items = await Promise.all(updates);
   return json(result);
@@ -406,7 +409,7 @@ function validDay(day) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
 }
 
-async function foodFromRow(env, r) {
+async function foodFromRow(env, r, originView = false) {
   const modifyAt = JSON.parse(r.modify_at);
   const [original = null, discount = null] = r.price ?? [];
   return {
@@ -414,11 +417,11 @@ async function foodFromRow(env, r) {
     price: original === null && discount === null ? null : [original, discount],
     ingredients: JSON.parse(r.ingredients),
     flavors: JSON.parse(r.flavors),
-    categories: JSON.parse(r.categories),
+    categories: originView ? undefined : JSON.parse(r.categories),
     nutrition_flags: JSON.parse(r.nutrition_flags),
     image_path: r.image_path ? await cosSignedUrl(env, r.image_path) : "",
     image_metadata: JSON.parse(r.image_metadata),
-    category_rank: JSON.parse(r.category_rank),
+    category_rank: originView ? undefined : JSON.parse(r.category_rank),
     modify_at: modifyAt,
     comment: JSON.parse(r.comment),
     repurchase: Math.max(0, modifyAt.length - 1),
@@ -795,8 +798,9 @@ export default {
         const r = await runCosCleanup(env);
         return json(r);
       }
+      const originView = request.headers.get("X-Food-View") === "origin";
       if (path === "/api/food-sync" && request.method === "GET") {
-        return await foodSync(sql, env, url.searchParams);
+        return await foodSync(sql, env, url.searchParams, originView);
       }
       if (path === "/api/foods" && request.method === "GET") {
         const paging = pagination(url.searchParams, CONFIG.pagination.page_size, CONFIG.pagination.max_page_size);
@@ -830,7 +834,7 @@ export default {
         const base = filters.length ? `${from} WHERE ${filters.join(" AND ")}` : from;
         const order = (search ? "score.hits DESC, " : "") + `${lastModified} DESC, id DESC`;
         const result = await queryPage(sql, { columns: FOOD_COLUMNS, base, order, params, paging });
-        const items = await Promise.all(result.items.map(row => foodFromRow(env, row)));
+        const items = await Promise.all(result.items.map(row => foodFromRow(env, row, originView)));
         return json({ items, total: result.total });
       }
       if (path.startsWith("/api/foods/") && request.method === "GET") {
@@ -839,7 +843,7 @@ export default {
         await ensureSchema(sql);
         const rows = await sql.query(`SELECT ${FOOD_COLUMNS} FROM foods WHERE id = $1`, [id]);
         if (!rows.length) return json({ error: "not found" }, 404);
-        return json(await foodFromRow(env, rows[0]));
+        return json(await foodFromRow(env, rows[0], originView));
       }
       if (path === "/api/categories" && request.method === "GET") {
         await ensureSchema(sql);
@@ -906,6 +910,7 @@ export default {
         if (!PREFERENCE_VALUES.has(item.preference)) return json({ error: "invalid preference" }, 400);
         if (item.freshness != null && !FRESHNESS_VALUES.has(item.freshness)) return json({ error: "invalid freshness" }, 400);
         if (!validFoodText(item, true)) return json({ error: "invalid text field" }, 400);
+        if (item.categories === undefined) item.categories = [];
         if (["categories", "ingredients", "flavors"].some(key => !Array.isArray(item[key])) || (item.comment != null && !Array.isArray(item.comment))) return json({ error: "invalid list field" }, 400);
         if (item.nutrition_flags != null && (!Array.isArray(item.nutrition_flags) || item.nutrition_flags.some(flag => !NUTRITION_FLAGS.has(flag)))) return json({ error: "invalid nutrition flags" }, 400);
         const price = normalizePrice(item.price);
