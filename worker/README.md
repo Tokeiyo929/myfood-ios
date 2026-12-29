@@ -1,6 +1,6 @@
 # MyFood Worker
 
-Cloudflare Worker API，使用 Neon PostgreSQL 与腾讯 COS，为 MyFood iOS 提供美食记录、图片、类别与原料、排名、摘抄、统计和版本查询。山河手帖复用原有轨迹读写接口和数据表。
+Cloudflare Worker API，使用 Neon PostgreSQL 与腾讯 COS，为 MyFood iOS 提供美食记录、图片、原产地与原料、摘抄、统计和版本查询。山河手帖复用原有轨迹读写接口和数据表。
 
 ## 本地验证
 
@@ -35,7 +35,7 @@ Cloudflare Workers Builds 关联仓库 `Tokeiyo929/myfood-ios`。生产分支为
 
 登录后请求 `GET /api/food-sync` 建立基线。保存返回的 `epoch` 和 `cursor`，下一页或下次同步请求 `GET /api/food-sync?epoch=...&after=...`。每页最多 50 项，`more` 为真时继续。仅在完整应用后持久化游标。409 表示版本世代失效，应从头重新获取。旧版分页接口继续可用。
 
-`items` 为新增或修改后的记录，`deleted` 为已删除的 ID。首次及类别变化时附带 `categories`。同一条记录在变更索引中只占一行，翻页时再次修改的记录按后到版本覆盖。首次建索引只读现有业务表。触发器和写入处于同一事务，单行版本计数器按提交先后分配序号，涵盖同日编辑、调排名和删除。数据库维护应使用逐行写入或删除，直接 TRUNCATE 不会触发行级变更记录。
+`items` 为新增或修改后的记录，`deleted` 为已删除的 ID。首次同步仍保留 food_id 为 0 的空标记，原产地客户端收到 skippedDirectory，旧客户端收到空数组。此标记用于校验基线完整性，不读取类别表。同一条记录在变更索引中只占一行，翻页时再次修改的记录按后到版本覆盖。首次建索引只读现有业务表。触发器和写入处于同一事务，单行版本计数器按提交先后分配序号，涵盖同日编辑、调排名和删除。数据库维护应使用逐行写入或删除，直接 TRUNCATE 不会触发行级变更记录。
 
 ## 运行配置
 
@@ -62,10 +62,14 @@ npm run db:migrate
 
 该脚本沿用旧初始化器的迁移：补列、NUMERIC 价格转 JSONB 数组、created_at 转 modify_at、移除旧 created_at/repurchase_count、清理重复 client_key 后建唯一索引。可重复执行；不是通用历史数据恢复器。省份迁移已完成并删除公开入口；特殊归属规则仍可在 `774d717` 历史中查阅。
 
+### 下线旧类别目录
+
+新库和旧库初始化均不创建 categories 表。部署新版 Worker 并验证独立备份后，使用 psql 在目标库显式执行 migrations/drop-categories.sql。该脚本按 RESTRICT 规则移除目录及其所属触发器和序列，不调整食物记录、历史字段或增量游标。旧目录接口返回 404，带非空 category 参数的筛选返回 410。地图按 origin_country 分组。
+
 ## 查询与校验
 
 - 食物和原料按字面量搜索，处理方式参考 [Django prep_for_like_query](https://github.com/django/django/blob/75c356457b9c742933124e6dc2eb7422135c5c30/django/db/backends/base/operations.py)。两者共用分页查询，正常页面一次取列表和总数，越界空页才补查总数。
-- 批量类别写入合并同名项，最后一个归属生效。克重允许空串或非负有限十进制数文本。轨迹按天查询会校验日历日期。
+- 克重允许空串或非负有限十进制数文本。轨迹按天查询会校验日历日期。
 
 ## 保留的协议
 

@@ -8,6 +8,7 @@ import { SourceTextModule, SyntheticModule, createContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 
 const source = await readFile(new URL('../src/worker.js', import.meta.url), 'utf8');
+const retireDirectory = await readFile(new URL('../migrations/drop-categories.sql', import.meta.url), 'utf8');
 const legacyMigration = await readFile(new URL('../migrations/legacy.sql', import.meta.url), 'utf8');
 const env = { MUSIC_CREATION_LIMIT: { limit: async () => ({ success: true }) }, DATABASE_URL: 'postgres://test', COS_SECRET_ID: 'test-id', COS_SECRET_KEY: 'test-secret', COS_BUCKET: 'test-123', COS_REGION: 'test-region', CLEANUP_TOKEN: 'test-cleanup', GITHUB_TOKEN: 'test-github', PLAYLIST_BACKUP_TOKEN: 'test-backup-token' };
 const fakeSession = "Bearer " + "a".repeat(64);
@@ -188,7 +189,7 @@ test('CORS preflight permits deletion and protected cleanup', async () => {
 
 const since = page => '/api/food-sync?after=' + page.cursor + '&epoch=' + page.epoch;
 
-test('incremental pull is private and only returns changed rows, deletions and changed categories', async () => {
+test('incremental pull is private and only returns changed rows and deletions', async () => {
   assert.equal((await call('/api/food-sync', 'GET', undefined, { Authorization: '' })).status, 401);
   assert.equal((await call('/api/food-sync', 'GET', undefined, { Authorization: journalSession, 'X-Owner-App': 'journal' })).status, 403);
   const a = await create({client_key:'a'}), b = await create({client_key:'b'});
@@ -209,18 +210,17 @@ test('incremental pull is private and only returns changed rows, deletions and c
   assert.equal(next.items[0].client_key, undefined);
   assert.equal(next.categories, undefined);
   await call('/api/foods/' + b,'DELETE');
-  await call('/api/categories','POST',{items:[{name:'甜品'}]});
   const last = (await call(since(next))).body;
   assert.deepEqual(last.items, []);
   assert.deepEqual(last.deleted,[b]);
-  assert.equal(last.categories[0].name,'甜品');
+  assert.equal(last.categories,undefined);
   assert.equal((await call(since(last))).body.cursor, last.cursor);
   assert.equal((await call('/api/food-sync?after=3&epoch=old')).status,409);
   assert.equal((await call('/api/food-sync?after=-1')).status,400);
 });
 
 test('change cursor survives reload, rollback, rank-only edits and concurrent pagination', async () => {
-  await call('/api/categories');
+  await call('/api/food-sync');
   await db.exec("INSERT INTO foods(name, ingredients, flavors, preference) SELECT n::text,'[]','[]','好' FROM generate_series(1,65) n");
   const first = (await call('/api/food-sync')).body;
   assert.equal(first.more,true);
@@ -250,7 +250,6 @@ test('first deployment indexes existing foods without changing their fields', as
 test('origin map clients omit the legacy directory and rankings, older clients keep their data', async () => {
   const headers = {'X-Food-View':'origin'};
   const id = await create({origin_country:'福建省福州市'});
-  await call('/api/categories','POST',{items:[{name:'甜品',parentcategories:'四川省'}]});
   const page = (await call('/api/food-sync','GET',undefined,headers)).body;
   assert.equal(page.skippedDirectory,true);
   assert.equal(page.categories,undefined);
@@ -358,8 +357,7 @@ test('rank-only PATCH does not count as repurchase; other saves append today onc
   assert.equal(result.repurchase, 1);
 });
 
-test('foods filters search strings/objects, region and today; pagination keeps total on empty page', async () => {
-  await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] });
+test('foods filters search strings/objects and today; pagination keeps total on empty page', async () => {
   const id = await create();
   const old = await create({ name: '咸菜', client_key: 'other', categories: [] });
   await db.query('UPDATE foods SET modify_at = $1 WHERE id = $2', ['["2020-01-01"]', old]);
@@ -367,9 +365,8 @@ test('foods filters search strings/objects, region and today; pagination keeps t
     const result = await call(`/api/foods?search=${encodeURIComponent(search)}`);
     assert.equal(result.body.total, search === '测试' || search === '奶油' || search === '鸡蛋' ? 2 : 1);
   }
-  assert.equal((await call('/api/foods?category=法国')).body.total, 1);
   assert.equal((await call('/api/foods?today=1')).body.total, 1);
-  assert.equal((await call('/api/foods?search=鸡蛋&category=法国&today=1')).body.total, 1);
+  assert.equal((await call('/api/foods?search=鸡蛋&today=1')).body.total, 1);
   let start = queries.length;
   const missing = await call('/api/foods?search=不存在');
   assert.deepEqual(missing.body, { items: [], total: 0 });
@@ -393,7 +390,6 @@ test('foods filters search strings/objects, region and today; pagination keeps t
 });
 
 test('food search ranks distinct keyword hits across fields and ingredients before pagination', async () => {
-  await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] });
   const first = await create({ name: '抹茶泡芙', brand_name: 'ABC' });
   const second = await create({ name: '抹茶蛋糕', brand_name: 'ABC', client_key: 'cake', categories: [] });
   const third = await create({ name: '泡芙', brand_name: 'ABC', client_key: 'plain', ingredients: ['泡芙'] });
@@ -409,19 +405,50 @@ test('food search ranks distinct keyword hits across fields and ingredients befo
   assert.deepEqual(await find('抹茶 ABC', '&limit=1'), [3, [second]]);
   assert.deepEqual(await find('抹茶 ABC', '&limit=1&page=3'), [3, [third]]);
   assert.deepEqual(await find('抹茶 ABC', '&limit=1&page=4'), [3, []]);
-  assert.deepEqual(await find('抹茶 ABC', '&category=法国&today=1'), [2, [first, third]]);
+  assert.deepEqual(await find('抹茶 ABC', '&today=1'), [3, [second, first, third]]);
   assert.deepEqual(await find('泡芙 蛋糕'), [3, [third, second, first]]);
   assert.deepEqual(await find('鸡蛋 泡芙 抹茶'), [3, [first, second, third]]);
   assert.deepEqual(await find('芒果 草莓'), [0, []]);
   assert.equal((await find(' 　'))[0], 4);
 });
 
-test('categories and ingredients upsert, search and pagination', async () => {
-  assert.equal((await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '法国' }] })).body.processed, 1);
-  await call('/api/categories', 'POST', { items: [{ name: '甜品', parentcategories: '意大利' }] });
-  assert.equal((await call('/api/categories')).body.items[0].parentcategories, '意大利');
-  assert.equal((await call('/api/categories', 'POST', { items: [{ name: '不应部分写入' }, null] })).status, 400);
-  assert.equal((await call('/api/categories')).body.items.length, 1);
+test('retired directory routes and old filter never query or create a table', async () => {
+  assert.equal((await call('/api/categories')).status, 404);
+  assert.equal((await call('/api/categories', 'POST', { items: [{ name: '甜品' }] })).status, 404);
+  assert.equal((await call('/api/foods?category=法国')).status, 410);
+  assert.equal(queries.length, 0);
+  const page = (await call('/api/food-sync', 'GET', undefined, { 'X-Food-View': 'origin' })).body;
+  assert.equal(page.skippedDirectory, true);
+  assert.equal(page.cursor, 1);
+  assert.equal(page.more, false);
+  assert.equal((await db.query("SELECT to_regclass('public.categories') AS directory")).rows[0].directory, null);
+});
+
+test('retiring the populated directory preserves food data, cursors and sync triggers across cold starts', async () => {
+  const id = await create({origin_country: '福建'});
+  const headers = {'X-Food-View': 'origin'};
+  const start = (await call('/api/food-sync', 'GET', undefined, headers)).body;
+  await db.exec("CREATE TABLE categories(id serial primary key, name text UNIQUE, parentcategories text);" +
+                "INSERT INTO categories(name) VALUES ('甜品');" +
+                "CREATE TRIGGER food_sync_categories AFTER INSERT OR UPDATE OR DELETE ON categories FOR EACH ROW EXECUTE FUNCTION record_food_change();");
+  const before = (await db.query("SELECT * FROM foods")).rows;
+  await db.exec(retireDirectory);
+  await db.exec(retireDirectory);
+  app = await loadWorker();
+  const idle = (await call(since(start), 'GET', undefined, headers)).body;
+  assert.equal(idle.epoch, start.epoch);
+  assert.equal(idle.cursor, start.cursor);
+  assert.deepEqual(idle.items, []);
+  assert.deepEqual((await db.query("SELECT * FROM foods")).rows, before);
+  assert.equal((await db.query("SELECT to_regclass('public.categories') AS directory")).rows[0].directory, null);
+  await call('/api/foods/' + id, 'PATCH', {fields:{origin_country:'江西'}});
+  const changed = (await call(since(idle), 'GET', undefined, headers)).body;
+  assert.deepEqual(changed.items.map(row => row.origin_country), ['江西']);
+  assert.equal(changed.cursor, start.cursor + 1);
+  assert.equal(changed.skippedDirectory, undefined);
+});
+
+test('ingredients upsert, search and pagination', async () => {
   const first = await call('/api/ingredients', 'POST', { name: ' 奶油 ' });
   assert.equal(first.status, 201);
   assert.deepEqual((await call('/api/ingredients', 'POST', { name: '奶油' })).body, first.body);
@@ -444,18 +471,12 @@ test('food and ingredient search treat percent, underscores and backslashes lite
   }
 });
 
-test('ingredient pages use one query, batch category upserts use one write and keep last value', async () => {
+test('ingredient pages use one query', async () => {
   await call('/api/ingredients', 'POST', { name: '鲜奶' });
   const start = queries.length;
   const page = await call('/api/ingredients?search=奶');
   assert.equal(queries.length - start, 1);
   assert.deepEqual(page.body.items, [{ id: 1, name: '鲜奶' }]);
-  const items = [{ name: ' 糕 ' }, { name: '茶' }, { name: '糕', parentcategories: '江苏' }, { name: ' ' }];
-  assert.deepEqual((await call('/api/categories', 'POST', { items })).body, { processed: 3 });
-  assert.equal(queries.length - start, 2);
-  const result = await call('/api/categories');
-  assert.deepEqual(result.body.items.map(row => row.name), ['糕', '茶']);
-  assert.equal(result.body.items[0].parentcategories, '江苏');
 });
 
 test('invalid pagination and non-calendar dates do not reach SQL', async () => {
@@ -481,7 +502,7 @@ test('reject invalid weights consistently on create and edit', async () => {
 });
 
 test('bootstrap coalesces concurrent requests and does not migrate existing data', async () => {
-  const results = await Promise.all([call('/api/categories'), call('/api/ingredients'), call('/api/tracks/days')]);
+  const results = await Promise.all([call('/api/food-sync'), call('/api/ingredients'), call('/api/tracks/days')]);
   assert.ok(results.every(result => result.status === 200), JSON.stringify(errors));
   assert.equal(queries.filter(query => query.startsWith('DO $schema$')).length, 1);
   const schema = queries.find(query => query.startsWith('DO $schema$'));
@@ -518,6 +539,7 @@ test('explicit legacy migration preserves dates, prices and idempotency; rerun i
     INSERT INTO cleanup_log (cos_count, db_count, orphan_count, deleted_keys) VALUES (1, 1, 0, '{}');`);
   await db.exec(legacyMigration);
   await db.exec(legacyMigration);
+  assert.equal((await db.query("SELECT to_regclass('public.categories') AS directory")).rows[0].directory, null);
   const list = await call('/api/foods');
   assert.equal(list.status, 200, JSON.stringify(errors));
   assert.equal(list.body.total, 2);
@@ -561,7 +583,7 @@ test('invalid PATCH, IDs and request bodies never alter food', async () => {
   assert.equal((await call('/api/foods', 'POST', food({ freshness: '隔夜' }))).status, 400);
   assert.equal((await call(`/api/foods/${id}`)).body.name, '泡芙🍰');
   for (const suffix of ['0', '-1', 'x', '1.2']) assert.equal((await call(`/api/foods/${suffix}`)).status, 400);
-  for (const path of ['/api/foods', '/api/categories', '/api/ingredients', '/api/quotes', '/api/tracks']) {
+  for (const path of ['/api/foods', '/api/ingredients', '/api/quotes', '/api/tracks']) {
     assert.equal((await call(path, 'POST', null)).status, 400, path);
   }
 });

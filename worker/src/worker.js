@@ -378,23 +378,21 @@ async function foodSync(sql, env, params, originView) {
   const limit = CONFIG.pagination.max_page_size;
   await ensureSchema(sql);
   const rows = await sql.query(`SELECT clock.epoch, clock.revision, c.food_id, c.rev,
-      CASE WHEN c.food_id = 0 AND $2::boolean THEN (SELECT coalesce(json_agg(cat ORDER BY cat.id), '[]'::json)
-        FROM (SELECT id, name, parentcategories FROM categories) cat) END AS directory,
       ${FOOD_COLUMNS.split(", ").map(col => "f." + col).join(", ")}
     FROM food_sync_clock clock
     LEFT JOIN (SELECT food_id, rev FROM food_sync_changes WHERE rev > $1 ORDER BY rev LIMIT ${limit + 1}) c ON true
     LEFT JOIN foods f ON f.id = c.food_id
-    ORDER BY c.rev`, [after, !originView]);
+    ORDER BY c.rev`, [after]);
   const head = Number(rows[0].revision);
   if ((epoch && epoch !== rows[0].epoch) || Number(after) > head) return json({ error: "sync_reset" }, 409);
   const page = rows.slice(0, limit).filter(row => row.rev != null);
   const result = { epoch: rows[0].epoch, cursor: Number(page.at(-1)?.rev ?? after),
     head, more: rows.length > limit, items: [], deleted: [] };
   const updates = [];
-  for (const { epoch, revision, food_id, rev, directory, ...record } of page) {
+  for (const { epoch, revision, food_id, rev, ...record } of page) {
     if (food_id === 0) {
       if (originView) result.skippedDirectory = true;
-      else result.categories = directory;
+      else result.categories = [];
     }
     else if (record.id == null) result.deleted.push(food_id);
     else updates.push(foodFromRow(env, record, originView));
@@ -485,13 +483,12 @@ async function initSchema(sql) {
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS weight_g VARCHAR(32) NOT NULL DEFAULT '';
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS companions VARCHAR(255) NOT NULL DEFAULT '';
     CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> '';
-    CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '');
     -- 单机主写入量小。更新同一行分配序号，锁随事务提交释放，避免序列号与提交顺序相反而漏读。
     CREATE TABLE IF NOT EXISTS food_sync_clock (
       singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
       epoch uuid NOT NULL DEFAULT gen_random_uuid(), revision bigint NOT NULL DEFAULT 0
     );
-    -- 每个 ID 只保留最近一次修改的序号。删除后索引仍在，左连接为空即删除标记。0 表示类别目录。
+    -- 删除后索引仍在，左连接为空即删除标记。保留 ID 0 作为旧版首次同步必需的空标记。
     CREATE TABLE IF NOT EXISTS food_sync_changes (
       food_id integer PRIMARY KEY, rev bigint UNIQUE NOT NULL
     );
@@ -505,8 +502,8 @@ async function initSchema(sql) {
     DECLARE target_id integer; next_rev bigint;
     BEGIN
       IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN RETURN NULL; END IF;
-      IF TG_TABLE_NAME = 'categories' THEN target_id := 0;
-      ELSIF TG_OP = 'DELETE' THEN target_id := OLD.id;
+      IF TG_TABLE_NAME <> 'foods' THEN RETURN NULL; END IF;
+      IF TG_OP = 'DELETE' THEN target_id := OLD.id;
       ELSE target_id := NEW.id;
       END IF;
       UPDATE food_sync_clock SET revision = revision + 1 RETURNING revision INTO next_rev;
@@ -516,8 +513,6 @@ async function initSchema(sql) {
     END
     $delta$;
     CREATE OR REPLACE TRIGGER food_sync_write AFTER INSERT OR UPDATE OR DELETE ON foods
-      FOR EACH ROW EXECUTE FUNCTION record_food_change();
-    CREATE OR REPLACE TRIGGER food_sync_categories AFTER INSERT OR UPDATE OR DELETE ON categories
       FOR EACH ROW EXECUTE FUNCTION record_food_change();
     CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS quotes (id SERIAL PRIMARY KEY, text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_key VARCHAR(64) NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -806,7 +801,7 @@ export default {
         const paging = pagination(url.searchParams, CONFIG.pagination.page_size, CONFIG.pagination.max_page_size);
         if (!paging) return json({ error: "invalid pagination" }, 400);
         const search = (url.searchParams.get("search") || "").trim();
-        const category = (url.searchParams.get("category") || "").trim();
+        if (url.searchParams.get("category")?.trim()) return json({ error: "category_filter_retired" }, 410);
         const today = url.searchParams.get("today") === "1";
         await ensureSchema(sql);
         const params = [];
@@ -825,10 +820,6 @@ export default {
               )
           ) AS score ON score.hits > 0`;
         }
-        if (category) {
-          params.push(category);
-          filters.push(`categories::jsonb ?| ARRAY(SELECT name FROM categories WHERE parentcategories = $${params.length})`);
-        }
         const lastModified = "(modify_at::jsonb->>(jsonb_array_length(modify_at::jsonb)-1))";
         if (today) filters.push(`${lastModified} = to_char(now(), 'YYYY-MM-DD')`);
         const base = filters.length ? `${from} WHERE ${filters.join(" AND ")}` : from;
@@ -844,33 +835,6 @@ export default {
         const rows = await sql.query(`SELECT ${FOOD_COLUMNS} FROM foods WHERE id = $1`, [id]);
         if (!rows.length) return json({ error: "not found" }, 404);
         return json(await foodFromRow(env, rows[0], originView));
-      }
-      if (path === "/api/categories" && request.method === "GET") {
-        await ensureSchema(sql);
-        const rows = await sql`SELECT id, name, parentcategories FROM categories ORDER BY id`;
-        return json({ items: rows });
-      }
-      if (path === "/api/categories" && request.method === "POST") {
-        const body = await request.json();
-        const items = Array.isArray(body?.items) ? body.items : [];
-        if (!items.length) return json({ error: "empty items" }, 400);
-        if (items.some(item => !item || typeof item.name !== "string" || (item.parentcategories !== undefined && typeof item.parentcategories !== "string"))) return json({ error: "invalid category" }, 400);
-        await ensureSchema(sql);
-        const categories = new Map();
-        let processed = 0;
-        for (const item of items) {
-          const name = item.name.trim();
-          if (!name) continue;
-          categories.set(name, { name, parentcategories: (item.parentcategories || "").trim() });
-          processed++;
-        }
-        if (categories.size) {
-          await sql`INSERT INTO categories (name, parentcategories)
-            SELECT name, parentcategories FROM jsonb_to_recordset(${JSON.stringify([...categories.values()])}::jsonb)
-              AS batch(name text, parentcategories text)
-            ON CONFLICT (name) DO UPDATE SET parentcategories = EXCLUDED.parentcategories`;
-        }
-        return json({ processed });
       }
       if (path === "/api/ingredients" && request.method === "GET") {
         const search = (url.searchParams.get("search") || "").trim();
