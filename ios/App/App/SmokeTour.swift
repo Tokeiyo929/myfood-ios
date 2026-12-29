@@ -88,10 +88,10 @@ enum SmokeTour {
         try await shot("06-map-china")
         app.mapPath = []
         try await Task.sleep(for: .milliseconds(650))
-        app.mapPath = [.all]
+        app.foodMap.listScope = .all
         try await Task.sleep(for: .milliseconds(850))
         try await shot("07-all-origins")
-        app.mapPath = []
+        app.foodMap.listScope = nil
         try await Task.sleep(for: .milliseconds(650))
         guard let food = app.foodMap.byOrigin["福建"]?.first else { throw APIError(message: "原产地未归并") }
         app.mapPath = [.china, .place("福建")]

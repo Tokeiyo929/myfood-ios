@@ -2,12 +2,11 @@ import SwiftUI
 
 enum FoodMapRoute: Hashable {
     case china
-    case all
     case place(String)
     case food(Int)
 }
 
-enum OriginScope {
+enum OriginScope: Hashable {
     case world, china, all
 
     func route(for place: String) -> FoodMapRoute {
@@ -56,6 +55,7 @@ final class FoodMapViewModel {
         }
     }
 
+    var listScope: OriginScope?
     var statusText = ""
     var dataReady = false
     var loading = false
@@ -109,33 +109,82 @@ final class FoodMapViewModel {
 // 每一层地图独立保存视口，返回世界地图时保留原先的缩放与位置。
 @Observable
 final class FoodMapViewport {
-    var zoom: CGFloat = 1
-    var panOffset: CGSize = .zero
-    var panBase: CGSize = .zero
+    static let maxZoom: CGFloat = 24
+    private(set) var zoom: CGFloat = 1
+    private(set) var panOffset: CGSize = .zero
+    private var panBase: CGSize = .zero
     private var pinchBase: CGFloat?
+    private var size: CGSize = .zero
+    private var fitted: CGSize = .zero
+    private var homeZoom: CGFloat = 1
+    private var homeOffset: CGSize = .zero
 
-    func magnify(_ amount: CGFloat) {
+    // 全图是最小倍率。初次打开按实际画布铺满，保留全图和放大视图之间的切换。
+    func layout(size newSize: CGSize, geometry: FoodMapGeometry, focus: String, world: Bool) {
+        guard let fit = geometry.viewTransform(size: newSize, zoom: 1, pan: .zero) else { return }
+        let old = fitted
+        let atHome = zoom == homeZoom && panOffset == bounded(homeOffset)
+        size = newSize
+        fitted = CGSize(width: geometry.extent.width * fit.a, height: geometry.extent.height * fit.d)
+        let fill = max(size.width / fitted.width, size.height / fitted.height)
+        homeZoom = min(Self.maxZoom, fill * (world ? 1.33 : 1.25))
+        let center = geometry.anchors[focus] ?? .zero
+        let scale = fit.a * homeZoom
+        homeOffset = CGSize(width: -center.x * scale, height: -center.y * scale)
+        // 省份靠海或位于边境时，保留更多内陆相邻产地。
+        if !world {
+            let inset = size.width * 0.25
+            homeOffset.width -= min(inset, max(-inset, homeOffset.width))
+        }
+        if old.width == 0 || atHome {
+            focusMap()
+        } else {
+            let ratio = fitted.width / old.width
+            set(zoom, offset: CGSize(width: panOffset.width * ratio, height: panOffset.height * ratio))
+        }
+    }
+
+    func focusMap() { set(homeZoom, offset: homeOffset) }
+    func showAll() { set(1, offset: .zero) }
+
+    private func set(_ level: CGFloat, offset: CGSize) {
+        pinchBase = nil
+        zoom = level
+        panOffset = bounded(offset)
+        panBase = panOffset
+    }
+
+    private func bounded(_ offset: CGSize) -> CGSize {
+        let dx = max(0, (fitted.width * zoom - size.width) / 2)
+        let dy = max(0, (fitted.height * zoom - size.height) / 2)
+        return CGSize(width: min(dx, max(-dx, offset.width)), height: min(dy, max(-dy, offset.height)))
+    }
+
+    func pan(_ translation: CGSize) {
+        guard pinchBase == nil else { return }
+        panOffset = bounded(CGSize(width: panBase.width + translation.width,
+                                   height: panBase.height + translation.height))
+    }
+
+    func endPan() {
+        if pinchBase == nil { panBase = panOffset }
+    }
+
+    func magnify(_ amount: CGFloat, anchor: CGPoint? = nil) {
+        if pinchBase == nil { pinchBase = zoom; panBase = panOffset }
         let base = pinchBase ?? zoom
-        pinchBase = base
-        zoom = min(10, max(1, base * amount))
+        zoom = min(Self.maxZoom, max(1, base * amount))
+        let ratio = zoom / base
+        let x = (anchor?.x ?? size.width / 2) - size.width / 2
+        let y = (anchor?.y ?? size.height / 2) - size.height / 2
+        panOffset = bounded(CGSize(width: x + (panBase.width - x) * ratio,
+                                   height: y + (panBase.height - y) * ratio))
     }
 
-    func endMagnify() {
-        pinchBase = nil
-        if zoom <= 1 { resetViewport() }
-    }
+    func endMagnify() { set(zoom, offset: panOffset) }
 
-    func resetViewport() {
-        zoom = 1
-        pinchBase = nil
-        panBase = .zero
-        panOffset = .zero
-    }
-
-    func pan(_ translation: CGSize, size: CGSize) {
-        let dx = max(0, (zoom - 1) * size.width / 2)
-        let dy = max(0, (zoom - 1) * size.height / 2)
-        panOffset = CGSize(width: max(-dx, min(dx, panBase.width + translation.width)),
-                           height: max(-dy, min(dy, panBase.height + translation.height)))
+    func step(_ factor: CGFloat) {
+        magnify(factor)
+        endMagnify()
     }
 }

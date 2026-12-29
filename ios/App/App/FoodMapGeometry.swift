@@ -7,7 +7,8 @@ struct FoodMapGeometry {
     let aliases: [String: String]
     let paths: [(name: String, path: Path)]
     let mainBounds: [(name: String, bounds: CGRect)]
-    private let extent: CGSize
+    let extent: CGSize
+    let anchors: [String: CGPoint]
 
     init(features: [ProvinceFeature], global: Bool = false) {
         var names: [String: String] = [:]
@@ -34,13 +35,36 @@ struct FoodMapGeometry {
             if !outline.isEmpty { bounds = bounds.union(outline.boundingRect) }
             return (name: feature.name, path: outline, main: largest)
         }
-        guard !bounds.isNull else { paths = []; mainBounds = []; extent = .zero; return }
+        guard !bounds.isNull else { paths = []; mainBounds = []; anchors = [:]; extent = .zero; return }
         let cosLat: CGFloat = global ? 1 : cos(bounds.midY * .pi / 180)
         let projection = CGAffineTransform(a: cosLat, b: 0, c: 0, d: -1,
                                            tx: -bounds.midX * cosLat, ty: bounds.midY)
         extent = CGSize(width: bounds.width * cosLat, height: bounds.height)
         mainBounds = outlines.map { ($0.name, $0.main.applying(projection)) }
         paths = outlines.map { ($0.name, $0.path.applying(projection)) }
+        // 凹形地区的外接矩形中心可能在海上，选主岛内靠近中心的点。
+        var points: [String: CGPoint] = [:]
+        for item in outlines {
+            let box = item.main
+            let mid = CGPoint(x: box.midX, y: box.midY)
+            var anchor = mid
+            if !item.path.contains(mid, eoFill: true) {
+                var best = CGFloat.infinity
+                for i in -4...4 {
+                    for j in -4...4 {
+                        let point = CGPoint(x: mid.x + CGFloat(i) * box.width / 10,
+                                            y: mid.y + CGFloat(j) * box.height / 10)
+                        let distance = hypot(point.x - mid.x, point.y - mid.y)
+                        if distance < best && item.path.contains(point, eoFill: true) {
+                            anchor = point
+                            best = distance
+                        }
+                    }
+                }
+            }
+            points[item.name] = anchor.applying(projection)
+        }
+        anchors = points
     }
 
     // Equal Earth 等积投影，避免在世界视图中过分放大高纬度地区。
