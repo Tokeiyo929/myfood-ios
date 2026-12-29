@@ -95,17 +95,17 @@ struct DetailOriginPicker: View {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let group = FoodOrigin.group(key)
         let china = FoodOrigin.china.filter { key.isEmpty || $0.contains(key) || group == $0 }
-        let europe = FoodOrigin.europe.filter { key.isEmpty || $0.contains(key) || group == $0 }
+        let world = FoodOrigin.world.filter { key.isEmpty || $0.contains(key) || group == $0 }
         let current = FoodOrigin.group(vm.originCountry)
         NavigationStack {
             List {
-                if !key.isEmpty && !china.contains(key) && !europe.contains(key) {
+                if !key.isEmpty && !china.contains(key) && !world.contains(key) {
                     Button("使用“\(key)”") { select(key) }
                 } else if !vm.originCountry.isEmpty && key.isEmpty {
                     Button("清除原产地", role: .destructive) { select("") }
                 }
                 if !china.isEmpty { Section("中国") { choices(china, current: current) } }
-                if !europe.isEmpty { Section("欧洲") { choices(europe, current: current) } }
+                if !world.isEmpty { Section("国家和地区") { choices(world, current: current) } }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索或输入其他产地")
             .navigationTitle("选择原产地")

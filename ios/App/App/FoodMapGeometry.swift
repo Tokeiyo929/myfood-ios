@@ -3,35 +3,59 @@ import SwiftUI
 // 每个区域首次显示时构建居中、经度按纬度校正的路径，绘制与点选共用。
 struct FoodMapGeometry {
     static let china = FoodMapGeometry(features: loadFeatures("china"))
-    static let europe = FoodMapGeometry(features: loadFeatures("europe"))
+    static let world = FoodMapGeometry(features: loadFeatures("world"), global: true)
     let aliases: [String: String]
     let paths: [(name: String, path: Path)]
+    let mainBounds: [(name: String, bounds: CGRect)]
     private let extent: CGSize
 
-    init(features: [ProvinceFeature]) {
+    init(features: [ProvinceFeature], global: Bool = false) {
         var names: [String: String] = [:]
         for feature in features {
-            if let alias = feature.alias { names[alias.lowercased()] = feature.name }
+            for alias in feature.aliases { names[alias.lowercased()] = feature.name }
         }
         aliases = names
         var bounds = CGRect.null
         let outlines = features.map { feature in
             var outline = Path()
-            for ring in feature.rings {
+            var largest = CGRect.zero
+            for coordinates in feature.rings {
+                let ring = global ? coordinates.map(Self.equalEarth) : coordinates
                 guard let first = ring.first else { continue }
+                var box = CGRect(origin: first, size: .zero)
                 outline.move(to: first)
-                for point in ring.dropFirst() { outline.addLine(to: point) }
+                for point in ring.dropFirst() {
+                    outline.addLine(to: point)
+                    box = box.union(CGRect(origin: point, size: .zero))
+                }
+                if box.width * box.height > largest.width * largest.height { largest = box }
                 outline.closeSubpath()
             }
             if !outline.isEmpty { bounds = bounds.union(outline.boundingRect) }
-            return (name: feature.name, path: outline)
+            return (name: feature.name, path: outline, main: largest)
         }
-        guard !bounds.isNull else { paths = []; extent = .zero; return }
-        let cosLat = cos(bounds.midY * .pi / 180)
+        guard !bounds.isNull else { paths = []; mainBounds = []; extent = .zero; return }
+        let cosLat: CGFloat = global ? 1 : cos(bounds.midY * .pi / 180)
         let projection = CGAffineTransform(a: cosLat, b: 0, c: 0, d: -1,
                                            tx: -bounds.midX * cosLat, ty: bounds.midY)
         extent = CGSize(width: bounds.width * cosLat, height: bounds.height)
+        mainBounds = outlines.map { ($0.name, $0.main.applying(projection)) }
         paths = outlines.map { ($0.name, $0.path.applying(projection)) }
+    }
+
+    // Equal Earth 等积投影，避免在世界视图中过分放大高纬度地区。
+    static func equalEarth(_ point: CGPoint) -> CGPoint {
+        let radians = CGFloat.pi / 180
+        let k = sqrt(CGFloat(3)) / 2
+        let theta = asin(k * sin(point.y * radians))
+        let t2 = theta * theta
+        let t6 = t2 * t2 * t2
+        let a: CGFloat = 1.340264, b: CGFloat = -0.081106
+        let c: CGFloat = 0.000893, d: CGFloat = 0.003796
+        let derivative = a + 3 * b * t2 + t6 * (7 * c + 9 * d * t2)
+        let x = point.x * radians * cos(theta) / (k * derivative)
+        let y = theta * (a + b * t2 + t6 * (c + d * t2))
+        return CGPoint(x: x, y: y)
     }
 
     func viewTransform(size: CGSize, zoom: CGFloat, pan: CGSize) -> CGAffineTransform? {
@@ -41,15 +65,23 @@ struct FoodMapGeometry {
                                  tx: size.width / 2 + pan.width, ty: size.height / 2 + pan.height)
     }
 
-    func province(at location: CGPoint, transform: CGAffineTransform) -> String? {
+    func place(at location: CGPoint, transform: CGAffineTransform, counts: [String: Int]) -> String? {
         let point = location.applying(transform.inverted())
-        return paths.reversed().first(where: { $0.path.contains(point) })?.name
+        var nearest: String?
+        var radius: CGFloat = 6
+        for (name, bounds) in mainBounds where counts[name] != nil {
+            guard bounds.width * bounds.height * transform.a * transform.a < 30 else { continue }
+            let distance = hypot(point.x - bounds.midX, point.y - bounds.midY) * transform.a
+            if distance < radius { radius = distance; nearest = name }
+        }
+        if let nearest { return nearest }
+        return paths.reversed().first(where: { $0.path.contains(point, eoFill: true) })?.name
     }
 
     struct ProvinceFeature {
         let name: String
         let rings: [[CGPoint]] // 经纬度点
-        var alias: String? = nil
+        var aliases: [String] = []
     }
 
     private static func loadFeatures(_ name: String) -> [ProvinceFeature] {
@@ -72,7 +104,7 @@ struct FoodMapGeometry {
                 }
             default: break
             }
-            if !rings.isEmpty { out.append(ProvinceFeature(name: n, rings: rings, alias: props["id"] as? String)) }
+            if !rings.isEmpty { out.append(ProvinceFeature(name: n, rings: rings, aliases: props["aliases"] as? [String] ?? [])) }
         }
         return out
     }
@@ -85,7 +117,7 @@ struct FoodMapGeometry {
 // 原产地是自由文本。保留原文，只在显示地图时归并明确的省市、国家和常用别名。
 enum FoodOrigin {
     static let china = FoodMapGeometry.china.paths.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    static let europe = FoodMapGeometry.europe.paths.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    static let world = FoodMapGeometry.world.paths.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     static let missing = "未填写原产地"
     private static let cities: [String: String] = {
         let groups = [
@@ -130,26 +162,51 @@ enum FoodOrigin {
         "波斯尼亚和黑塞哥维那":"波黑", "俄罗斯联邦":"俄罗斯", "大不列颠及北爱尔兰联合王国":"英国",
         "hong kong":"香港", "macau":"澳门", "macao":"澳门", "taiwan":"台湾",
         "beijing":"北京", "shanghai":"上海", "guangdong":"广东", "sichuan":"四川",
-        "fujian":"福建", "zhejiang":"浙江", "jiangxi":"江西", "yunnan":"云南"
+        "fujian":"福建", "zhejiang":"浙江", "jiangxi":"江西", "yunnan":"云南",
+        "the former yugoslav republic of macedonia":"北马其顿", "republic of moldova":"摩尔多瓦",
+        "holy see (vatican city)":"梵蒂冈", "united states":"美国", "u.s.a.":"美国", "u.s.":"美国",
+        "美利坚合众国":"美国", "澳洲":"澳大利亚", "纽西兰":"新西兰", "印尼":"印度尼西亚",
+        "大马":"马来西亚", "新西蘭":"新西兰", "uae":"阿联酋", "越南社会主义共和国":"越南",
+        "中国大陆":"中国", "mainland china":"中国", "香港特别行政区":"香港", "澳门特别行政区":"澳门",
+        "hk":"香港", "mo":"澳门", "tw":"台湾", "日本国":"日本", "korea":"韩国"
     ]
+
+    private static let names: [String: String] = {
+        var result = FoodMapGeometry.world.aliases
+        for name in china + world { result[name] = name }
+        return result.merging(alternatives) { _, alias in alias }
+    }()
+    private static let prefixes = names.keys.filter { $0.first?.isASCII == false }
+        .sorted { $0.count > $1.count }
+    private static let separators = CharacterSet.whitespacesAndNewlines.union(
+        CharacterSet(charactersIn: "/、·，,－-—:：()（）"))
+
     static func group(_ raw: String?) -> String {
         let text = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return missing }
         var value = text.lowercased()
-        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/、·，,－-—:：()（）"))
-        for prefix in ["中华人民共和国", "中国大陆", "中国", "china ", "china,", "china-", "欧洲"] where value.hasPrefix(prefix) {
+        if let exact = names[value] { return exact }
+        var domestic = false
+        for prefix in ["中华人民共和国", "中国大陆", "中国", "china ", "china,", "china-", "china/"] where value.hasPrefix(prefix) {
+            domestic = true
             value = String(value.dropFirst(prefix.count)).trimmingCharacters(in: separators)
             break
         }
+        if value.hasPrefix("欧洲") { value = String(value.dropFirst(2)).trimmingCharacters(in: separators) }
         let tokens = value.components(separatedBy: separators).filter { !$0.isEmpty }
-        if let alias = alternatives[value] ?? FoodMapGeometry.europe.aliases[value] { return alias }
-        guard let first = tokens.first else { return text }
-        // 前缀而非任意子串，避免把白俄罗斯点亮为俄罗斯，或将美国加州误判成中国城市。
-        if let province = china.first(where: { first.hasPrefix($0) }) { return province }
-        if let country = europe.first(where: { first.hasPrefix($0) }) { return country }
-        if let alias = alternatives[first] ?? FoodMapGeometry.europe.aliases[first] { return alias }
+        guard let first = tokens.first else { return domestic ? "中国" : text }
+
+        // 优先匹配完整名称和最长前缀，以区分印度与印度尼西亚、尼日尔与尼日利亚等。
         if let city = cities[first] { return city }
         if let end = first.firstIndex(of: "市"), let city = cities[String(first[..<end])] { return city }
-        return text
+        if let match = names[value] ?? prefixes.first(where: { value.hasPrefix($0) }).flatMap({ names[$0] }) {
+            return domestic && !china.contains(match) ? "中国" : match
+        }
+        for length in (1...min(6, tokens.count)).reversed() {
+            if let name = names[tokens.prefix(length).joined(separator: " ")] {
+                return domestic && !china.contains(name) ? "中国" : name
+            }
+        }
+        return domestic ? "中国" : text
     }
 }

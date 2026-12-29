@@ -76,20 +76,25 @@ enum SmokeTour {
         try await waitUntil("记录保存") { app.history.smokeAddState == "saved" }
         try await shot("04-record")
 
-        // 中国、欧洲、图外产地和实际记录列表，验证地图可进入同一套详情编辑页面。
+        // 世界地图、中国省份、全部产地和实际记录列表，验证地图可进入同一套详情编辑页面。
         app.tab = .map
         try await waitUntil("地图加载") { app.foodMap.mapReady }
         try await Task.sleep(for: .milliseconds(500))
-        try await shot("05-map-china")
-        app.foodMap.switchRegion("europe")
-        try await Task.sleep(for: .milliseconds(500))
-        try await shot("06-map-europe")
-        app.foodMap.switchRegion("all")
-        try await Task.sleep(for: .milliseconds(500))
+        try await shot("05-map-world")
+        guard app.foodMap.world.records["中国"]?.count == app.foodMap.china.count,
+              app.foodMap.world.records["巴西"] != nil else { throw APIError(message: "世界地图统计错误") }
+        app.mapPath = [OriginScope.world.route(for: "中国")]
+        try await Task.sleep(for: .milliseconds(850))
+        try await shot("06-map-china")
+        app.mapPath = []
+        try await Task.sleep(for: .milliseconds(650))
+        app.mapPath = [.all]
+        try await Task.sleep(for: .milliseconds(850))
         try await shot("07-all-origins")
-        app.foodMap.switchRegion("china")
+        app.mapPath = []
+        try await Task.sleep(for: .milliseconds(650))
         guard let food = app.foodMap.byOrigin["福建"]?.first else { throw APIError(message: "原产地未归并") }
-        app.mapPath = [.place("福建")]
+        app.mapPath = [.china, .place("福建")]
         try await Task.sleep(for: .milliseconds(800))
         try await shot("07-place")
         app.mapPath.append(.food(food.id))

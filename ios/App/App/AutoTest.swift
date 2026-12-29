@@ -345,13 +345,19 @@ enum AutoTest {
               && readBack["categories"] as? [String] == ["面点", "甜品"], "只改评论保留旧原料和多类别")
         let legacyCard = RecordDecorator.decorate(["ingredients": legacy])
         check(legacyCard.ingredientLabels == ["鲜奶", "糖(0.5%)"], "混合格式原料与小数含量不丢失")
-        check(FoodOrigin.china.count == 34 && FoodOrigin.europe.contains("法国"), "省份与国家来自实际地图")
+        check(FoodOrigin.china.count == 34 && FoodOrigin.world.count == 234 && FoodOrigin.world.contains("法国"), "省份与国家来自实际地图")
         check(FoodOrigin.group(" 中国 · 福建省泉州市 ") == "福建" && FoodOrigin.group("福州") == "福建"
               && FoodOrigin.group("厦门市思明区") == "福建", "省名、全称和城市归并到同一省")
         check(FoodOrigin.group("内蒙古自治区呼和浩特市") == "内蒙古" && FoodOrigin.group("中国香港") == "香港"
               && FoodOrigin.group("北京市") == "北京", "直辖市、自治区和特别行政区可识别")
         check(FoodOrigin.group("白俄罗斯") == "白俄罗斯" && FoodOrigin.group("France") == "法国"
               && FoodOrigin.group("United Kingdom") == "英国", "欧洲中英文产地与相近国名匹配")
+        check(FoodOrigin.group("印度尼西亚巴厘岛") == "印度尼西亚" && FoodOrigin.group("尼日利亚拉各斯") == "尼日利亚"
+              && FoodOrigin.group("新加坡") == "新加坡", "相似国名前缀按最长匹配")
+        check(FoodOrigin.group("United States, California") == "美国" && FoodOrigin.group("USA") == "美国"
+              && FoodOrigin.group("New Zealand") == "新西兰" && FoodOrigin.group("BR") == "巴西"
+              && FoodOrigin.group("韩国首尔") == "韩国" && FoodOrigin.group("南非") == "南非", "跨洲原产地别名和代码")
+        check(FoodOrigin.world.allSatisfy { FoodOrigin.group($0) == $0 }, "世界地图选择器与识别结果一致")
         let origins = FoodMapViewModel()
         origins.group([
             ["id": 4, "origin_country": "福建省", "name": "茉莉花茶", "categories": ["四川火锅"]],
@@ -360,16 +366,27 @@ enum AutoTest {
             ["id": 1, "origin_country": "日本"],
             ["id": -1, "categories": ["北京烤鸭"], "image_metadata": ["latitude": 31.2]]
         ])
-        check(origins.places == ["福建"] && origins.byOrigin["福建"]?.map(\.id) == [4,3],
+        check(origins.china.places == ["福建"] && origins.byOrigin["福建"]?.map(\.id) == [4,3],
               "省份只显示实际记录，忽略历史类别和照片定位")
-        origins.switchRegion("europe")
-        check(origins.places == ["法国"] && origins.recordCount == 1, "欧洲仅统计欧洲原产地")
-        origins.switchRegion("all")
-        check(origins.places.contains("日本") && origins.places.contains(FoodOrigin.missing) && origins.recordCount == 5,
-              "全部产地包含图外地区和未填记录")
+        check(Set(origins.world.places) == ["中国", "法国", "日本"] && origins.world.count == 4
+              && origins.world.records["中国"]?.map(\.id) == [4,3], "世界地图按国家汇总省市，不重复计数")
+        check(origins.all.places.contains("日本") && origins.all.places.contains(FoodOrigin.missing) && origins.all.count == 5,
+              "全部产地包含未填记录")
+        origins.group([["id": 4, "origin_country": "中国"], ["id": 3, "origin_country": "台湾"],
+                       ["id": 2, "origin_country": "未知产地"], ["id": 1, "origin_country": "中国香港"]])
+        check(origins.world.places == ["中国"] && origins.world.count == 3 && origins.china.count == 3
+              && origins.china.records["中国"]?.count == 1 && origins.all.count == 4, "保留未分省和无法识别的产地")
+        check(OriginScope.world.route(for: "中国") == .china && OriginScope.world.route(for: "巴西") == .place("巴西")
+              && OriginScope.china.route(for: "中国") == .place("中国"), "从世界地图进入中国或直接查看各地食物")
+        let earth = FoodMapGeometry.world
+        if let matrix = earth.viewTransform(size: CGSize(width: 375, height: 195), zoom: 2, pan: CGSize(width: 8, height: -9)),
+           let singapore = earth.mainBounds.first(where: { $0.name == "新加坡" })?.bounds {
+            let marker = CGPoint(x: singapore.midX, y: singapore.midY).applying(matrix)
+            check(earth.place(at: marker, transform: matrix, counts: ["新加坡": 2]) == "新加坡", "缩放平移后仍可点选微型产地")
+        } else { check(false, "世界地图几何数据可用") }
         origins.group([["id": 4, "origin_country": "杭州"]])
         check(origins.byOrigin["福建"] == nil && origins.byOrigin["浙江"]?.first?.id == 4, "编辑产地后移出旧地区")
-        let geometry = FoodMapViewModel()
+        let geometry = FoodMapViewport()
         geometry.magnify(1.1)
         geometry.magnify(1.2)
         check(abs(geometry.zoom - 1.2) < 0.001, "捏合倍率相对手势起点，不逐帧累乘")
