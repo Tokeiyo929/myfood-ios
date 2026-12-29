@@ -88,8 +88,8 @@ enum AutoTest {
         // 横屏时以高度适配。经度 115、纬度 25 在东岛，中央经线在两岛之间。
         let scaledWidth = wide.height * aspect * 2
         let east = CGPoint(x: 150 + (115.0 - 104) / 62 * scaledWidth, y: 280)
-        check(map.province(at: east, transform: moved) == "岛", "视口改变、缩放与平移后仍可点中岛")
-        check(map.province(at: CGPoint(x: 150, y: 280), transform: moved) == nil, "两岛间空白不会误选")
+        check(map.place(at: east, transform: moved, counts: [:]) == "岛", "视口改变、缩放与平移后仍可点中岛")
+        check(map.place(at: CGPoint(x: 150, y: 280), transform: moved, counts: [:]) == nil, "两岛间空白不会误选")
     }
 
     @MainActor
