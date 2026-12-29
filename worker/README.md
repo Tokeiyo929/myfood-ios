@@ -31,6 +31,12 @@ Cloudflare Workers Builds 关联仓库 `Tokeiyo929/myfood-ios`。生产分支为
 
 山河手帖的足迹图通过 `GET /api/tracks/atlas?after=0` 按入库 ID 升序读取全部定位点。每页最多 10000 行，`points` 中的每行依次为 ID、UTC 毫秒时间戳、纬度、经度。`hasMore` 为真时，用末行 ID 继续拉取。补传按新增 ID 入库，客户端按时间重排。
 
+## 美食增量同步
+
+登录后请求 `GET /api/food-sync` 建立基线。保存返回的 `epoch` 和 `cursor`，下一页或下次同步请求 `GET /api/food-sync?epoch=...&after=...`。每页最多 50 项，`more` 为真时继续。仅在完整应用后持久化游标。409 表示版本世代失效，应从头重新获取。旧版分页接口继续可用。
+
+`items` 为新增或修改后的记录，`deleted` 为已删除的 ID。首次及类别变化时附带 `categories`。同一条记录在变更索引中只占一行，翻页时再次修改的记录按后到版本覆盖。首次建索引只读现有业务表。触发器和写入处于同一事务，单行版本计数器按提交先后分配序号，涵盖同日编辑、调排名和删除。数据库维护应使用逐行写入或删除，直接 TRUNCATE 不会触发行级变更记录。
+
 ## 运行配置
 
 `wrangler.jsonc` 维护域名、COS 区域/桶与每日 04:00 UTC 清理任务。通过 Worker secrets 或本地 `.dev.vars` 提供：

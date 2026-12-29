@@ -369,6 +369,37 @@ async function queryPage(sql, { columns, base, order, params, paging }) {
   return { items: rows.map(({ total: _, ...row }) => row), total };
 }
 
+// 一条查询内读取版本和对应内容。每页只前进到已交付的变更，下一页可看到期间提交的写入。
+async function foodSync(sql, env, params) {
+  const after = params.get("after") ?? "0";
+  const epoch = params.get("epoch");
+  if (!/^\d{1,16}$/.test(after) || !Number.isSafeInteger(Number(after)) ||
+      (Number(after) > 0 && !epoch)) return json({ error: "invalid cursor" }, 400);
+  const limit = CONFIG.pagination.max_page_size;
+  await ensureSchema(sql);
+  const rows = await sql.query(`SELECT clock.epoch, clock.revision, c.food_id, c.rev,
+      CASE WHEN c.food_id = 0 THEN (SELECT coalesce(json_agg(cat ORDER BY cat.id), '[]'::json)
+        FROM (SELECT id, name, parentcategories FROM categories) cat) END AS directory,
+      ${FOOD_COLUMNS.split(", ").map(col => "f." + col).join(", ")}
+    FROM food_sync_clock clock
+    LEFT JOIN (SELECT food_id, rev FROM food_sync_changes WHERE rev > $1 ORDER BY rev LIMIT ${limit + 1}) c ON true
+    LEFT JOIN foods f ON f.id = c.food_id
+    ORDER BY c.rev`, [after]);
+  const head = Number(rows[0].revision);
+  if ((epoch && epoch !== rows[0].epoch) || Number(after) > head) return json({ error: "sync_reset" }, 409);
+  const page = rows.slice(0, limit).filter(row => row.rev != null);
+  const result = { epoch: rows[0].epoch, cursor: Number(page.at(-1)?.rev ?? after),
+    head, more: rows.length > limit, items: [], deleted: [] };
+  const updates = [];
+  for (const { epoch, revision, food_id, rev, directory, ...record } of page) {
+    if (food_id === 0) result.categories = directory;
+    else if (record.id == null) result.deleted.push(food_id);
+    else updates.push(foodFromRow(env, record));
+  }
+  result.items = await Promise.all(updates);
+  return json(result);
+}
+
 function validDay(day) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")) return false;
   const date = new Date(day + "T00:00:00Z");
@@ -452,6 +483,39 @@ async function initSchema(sql) {
     ALTER TABLE foods ADD COLUMN IF NOT EXISTS companions VARCHAR(255) NOT NULL DEFAULT '';
     CREATE UNIQUE INDEX IF NOT EXISTS foods_client_key_unique ON foods (client_key) WHERE client_key <> '';
     CREATE TABLE IF NOT EXISTS categories (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, parentcategories VARCHAR(255) NOT NULL DEFAULT '');
+    -- 单机主写入量小。更新同一行分配序号，锁随事务提交释放，避免序列号与提交顺序相反而漏读。
+    CREATE TABLE IF NOT EXISTS food_sync_clock (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+      epoch uuid NOT NULL DEFAULT gen_random_uuid(), revision bigint NOT NULL DEFAULT 0
+    );
+    -- 每个 ID 只保留最近一次修改的序号。删除后索引仍在，左连接为空即删除标记。0 表示类别目录。
+    CREATE TABLE IF NOT EXISTS food_sync_changes (
+      food_id integer PRIMARY KEY, rev bigint UNIQUE NOT NULL
+    );
+    INSERT INTO food_sync_clock DEFAULT VALUES ON CONFLICT DO NOTHING;
+    IF FOUND THEN
+      INSERT INTO food_sync_changes (food_id, rev)
+        SELECT id, row_number() OVER (ORDER BY id) FROM (SELECT 0 AS id UNION ALL SELECT id FROM foods) seed;
+      UPDATE food_sync_clock SET revision = (SELECT max(rev) FROM food_sync_changes);
+    END IF;
+    CREATE OR REPLACE FUNCTION record_food_change() RETURNS trigger LANGUAGE plpgsql AS $delta$
+    DECLARE target_id integer; next_rev bigint;
+    BEGIN
+      IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN RETURN NULL; END IF;
+      IF TG_TABLE_NAME = 'categories' THEN target_id := 0;
+      ELSIF TG_OP = 'DELETE' THEN target_id := OLD.id;
+      ELSE target_id := NEW.id;
+      END IF;
+      UPDATE food_sync_clock SET revision = revision + 1 RETURNING revision INTO next_rev;
+      INSERT INTO food_sync_changes(food_id, rev) VALUES (target_id, next_rev)
+        ON CONFLICT (food_id) DO UPDATE SET rev = EXCLUDED.rev;
+      RETURN NULL;
+    END
+    $delta$;
+    CREATE OR REPLACE TRIGGER food_sync_write AFTER INSERT OR UPDATE OR DELETE ON foods
+      FOR EACH ROW EXECUTE FUNCTION record_food_change();
+    CREATE OR REPLACE TRIGGER food_sync_categories AFTER INSERT OR UPDATE OR DELETE ON categories
+      FOR EACH ROW EXECUTE FUNCTION record_food_change();
     CREATE TABLE IF NOT EXISTS ingredients (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS quotes (id SERIAL PRIMARY KEY, text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', client_key VARCHAR(64) NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE UNIQUE INDEX IF NOT EXISTS quotes_client_key_unique ON quotes (client_key) WHERE client_key <> '';
@@ -640,7 +704,7 @@ export default {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
       if (path.startsWith("/api/journal/media/")) return await journalMedia(request, env, path);
       if (path === "/api/config") {
-        return json({ pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors, freshness: CONFIG.freshness, nutritionFlags: CONFIG.nutritionFlags });
+        return json({ food_sync: 1, pagination: CONFIG.pagination, image: CONFIG.image, tracking: CONFIG.tracking, flavor_scale: CONFIG.flavor_scale, preferences: CONFIG.preferences, flavors: CONFIG.flavors, freshness: CONFIG.freshness, nutritionFlags: CONFIG.nutritionFlags });
       }
       if (path === "/api/version") {
         return json(await latestRelease(env));
@@ -730,6 +794,9 @@ export default {
         if (!token || request.headers.get("x-cleanup-token") !== token) return json({ error: "unauthorized" }, 401);
         const r = await runCosCleanup(env);
         return json(r);
+      }
+      if (path === "/api/food-sync" && request.method === "GET") {
+        return await foodSync(sql, env, url.searchParams);
       }
       if (path === "/api/foods" && request.method === "GET") {
         const paging = pagination(url.searchParams, CONFIG.pagination.page_size, CONFIG.pagination.max_page_size);

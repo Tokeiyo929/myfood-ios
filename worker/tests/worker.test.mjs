@@ -186,6 +186,67 @@ test('CORS preflight permits deletion and protected cleanup', async () => {
   assert.match(result.headers.get('Access-Control-Allow-Headers'), /x-cleanup-token/i);
 });
 
+const since = page => '/api/food-sync?after=' + page.cursor + '&epoch=' + page.epoch;
+
+test('incremental pull is private and only returns changed rows, deletions and changed categories', async () => {
+  assert.equal((await call('/api/food-sync', 'GET', undefined, { Authorization: '' })).status, 401);
+  assert.equal((await call('/api/food-sync', 'GET', undefined, { Authorization: journalSession, 'X-Owner-App': 'journal' })).status, 403);
+  const a = await create({client_key:'a'}), b = await create({client_key:'b'});
+  const first = await call('/api/food-sync');
+  assert.equal(first.status, 200, JSON.stringify(errors));
+  assert.deepEqual(first.body.items.map(r => r.id), [a,b]);
+  assert.deepEqual(first.body.categories, []);
+  assert.equal(first.body.cursor, first.body.head);
+  assert.equal(first.body.more, false);
+  const n = queries.length;
+  const idle = (await call(since(first.body))).body;
+  assert.equal(queries.length, n + 1);
+  assert.deepEqual(idle, {epoch:first.body.epoch, head:first.body.head, cursor:first.body.cursor, more:false, items:[], deleted:[]});
+  await call('/api/foods/' + a, 'PATCH', {fields:{comment:['修改一']}});
+  await call('/api/foods/' + a, 'PATCH', {fields:{comment:['修改二']}});
+  const next = (await call(since(idle))).body;
+  assert.deepEqual(next.items.map(r => r.comment), [['修改二']]);
+  assert.equal(next.items[0].client_key, undefined);
+  assert.equal(next.categories, undefined);
+  await call('/api/foods/' + b,'DELETE');
+  await call('/api/categories','POST',{items:[{name:'甜品'}]});
+  const last = (await call(since(next))).body;
+  assert.deepEqual(last.items, []);
+  assert.deepEqual(last.deleted,[b]);
+  assert.equal(last.categories[0].name,'甜品');
+  assert.equal((await call(since(last))).body.cursor, last.cursor);
+  assert.equal((await call('/api/food-sync?after=3&epoch=old')).status,409);
+  assert.equal((await call('/api/food-sync?after=-1')).status,400);
+});
+
+test('change cursor survives reload, rollback, rank-only edits and concurrent pagination', async () => {
+  await call('/api/categories');
+  await db.exec("INSERT INTO foods(name, ingredients, flavors, preference) SELECT n::text,'[]','[]','好' FROM generate_series(1,65) n");
+  const first = (await call('/api/food-sync')).body;
+  assert.equal(first.more,true);
+  assert.equal(first.items.length,49);
+  const id=first.items[0].id;
+  await call('/api/foods/' + id, 'PATCH', {fields:{category_rank:{test:4}}});
+  await db.exec("BEGIN; DELETE FROM foods; ROLLBACK;");
+  app=await loadWorker();
+  const second = (await call(since(first))).body;
+  assert.equal(second.more,false);
+  assert.equal(second.cursor,first.head+1);
+  assert.equal(second.items.at(-1).category_rank.test,4);
+  assert.equal(new Set([...first.items,...second.items].map(r=>r.id)).size,65);
+  assert.deepEqual(second.deleted,[]);
+  assert.equal((await call(since(second))).body.items.length,0);
+});
+
+test('first deployment indexes existing foods without changing their fields', async () => {
+  const id = await create({name:'已有记录'});
+  await db.exec('DROP TABLE food_sync_changes, food_sync_clock');
+  app=await loadWorker();
+  const result = await call('/api/food-sync');
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body.items, [(await call('/api/foods/'+id)).body]);
+});
+
 test('food create/read, client_key idempotency and DELETE', async () => {
   const id = await create();
   assert.equal(await create({ name: '重试不覆盖' }), id);
