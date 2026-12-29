@@ -396,7 +396,7 @@ enum AutoTest {
             let center = chinaCenter.applying(fillTransform)
             check(earth.extent.height * fillTransform.d >= phoneMapSize.height &&
                   CGRect(origin: .zero, size: phoneMapSize).contains(center), "竖屏初始地图铺满并显示主要产地")
-            check(earth.place(at: center, transform: fillTransform, counts: [:]) == "中国", "放大后中国标签与底图命中一致")
+            check(earth.place(at: center, transform: fillTransform, counts: [:]) == "中国", "放大后点选聚焦位置命中中国")
         } else { check(false, "世界地图可聚焦") }
         geometry.showAll()
         geometry.magnify(1.1)

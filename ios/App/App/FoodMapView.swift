@@ -35,13 +35,6 @@ private struct OriginOverview: View {
             if vm.dataReady {
                 mapCanvas
                     .overlay(alignment: .bottomTrailing) { mapControls.padding(14) }
-                    .overlay(alignment: .bottomLeading) { listButton.padding(14) }
-                    .overlay(alignment: .top) {
-                        if !vm.statusText.isEmpty {
-                            Text(vm.statusText).font(.footnote).padding(10)
-                                .background(.regularMaterial, in: Capsule()).padding(.top, 8)
-                        }
-                    }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -49,9 +42,23 @@ private struct OriginOverview: View {
         .navigationTitle(scope.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if vm.loading { ProgressView().controlSize(.small) }
-                else { Button("刷新地图", systemImage: "arrow.clockwise") { Task { await vm.loadData() } } }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if vm.loading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        Task { await vm.loadData() }
+                    } label: {
+                        Image(systemName: vm.statusText.isEmpty ? "arrow.clockwise" : "icloud.slash")
+                    }
+                    .accessibilityLabel(vm.statusText.isEmpty ? "刷新地图" : "同步未完成，重试")
+                }
+                Button {
+                    vm.listScope = vm.summary(for: scope).count == 0 && scope == .world ? .all : scope
+                } label: {
+                    Image(systemName: "list.bullet")
+                }
+                .accessibilityLabel("产地列表")
             }
         }
         .sheet(isPresented: showingList, onDismiss: {
@@ -86,32 +93,6 @@ private struct OriginOverview: View {
         .onAppear { vm.onAppear() }
     }
 
-    private var listButton: some View {
-        let summary = vm.summary(for: scope)
-        return Button {
-            vm.listScope = summary.count == 0 && scope == .world ? .all : scope
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: "list.bullet").font(.body.weight(.semibold))
-                if summary.count > 0 {
-                    Text("\(summary.places.count) 个产地").font(.subheadline.weight(.semibold))
-                    Text("\(summary.count) 条记录").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    Text("产地列表").font(.subheadline.weight(.semibold))
-                }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 46)
-            .background(.regularMaterial, in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("打开产地列表")
-        .padding(.trailing, 58)
-    }
-
     private func originList(scope: OriginScope) -> some View {
         let summary = vm.summary(for: scope)
         let total = summary.places.filter { $0 != FoodOrigin.missing }.count
@@ -124,6 +105,9 @@ private struct OriginOverview: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            if !vm.statusText.isEmpty {
+                Text(vm.statusText).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18)
+            }
             Divider()
             if summary.places.isEmpty {
                 VStack(spacing: 12) {
@@ -174,42 +158,9 @@ private struct OriginOverview: View {
     }
 
     private func shade(_ count: Int) -> Color {
-        if count == 0 { return scheme == .dark ? Color(white: 0.22) : Color(red: 0.95, green: 0.95, blue: 0.92) }
+        if count == 0 { return scheme == .dark ? Color(white: 0.22) : Color(red: 0.90, green: 0.91, blue: 0.88) }
         let primary = scheme == .dark ? Color.mint : Theme.primary
         return primary.opacity(count > 9 ? 1 : count > 4 ? 0.82 : count > 1 ? 0.62 : 0.42)
-    }
-
-    private struct MapLabel: Identifiable {
-        let id: String
-        let count: Int
-        let frame: CGRect
-    }
-
-    // 数量多的产地优先。缩放、平移后按屏幕坐标重新避让，相邻标签不重叠。
-    private func labels(geometry: FoodMapGeometry, summary: OriginSummary, size: CGSize,
-                        transform: CGAffineTransform?) -> [MapLabel] {
-        guard let transform, viewport.zoom > 1.4 else { return [] }
-        let visible = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 8)
-        let controls = CGRect(x: size.width - 70, y: size.height - 173, width: 70, height: 173)
-        let list = CGRect(x: 0, y: size.height - 70, width: 255, height: 70)
-        var result: [MapLabel] = []
-        let largeRegions = geometry.mainBounds.compactMap { name, bounds -> String? in
-            guard summary.records[name] == nil,
-                  bounds.width * transform.a > CGFloat(max(78, name.count * 22)),
-                  bounds.height * transform.a > 55 else { return nil }
-            return name
-        }
-        for name in summary.places + largeRegions {
-            guard let anchor = geometry.anchors[name] else { continue }
-            let count = summary.records[name]?.count ?? 0
-            let point = anchor.applying(transform)
-            let width = CGFloat(count == 0 ? name.count * 13 : 23 + name.count * 13 + String(count).count * 8)
-            let rect = CGRect(x: point.x - width / 2, y: point.y - 14, width: width, height: 28)
-            guard visible.contains(rect), !controls.intersects(rect), !list.intersects(rect),
-                  !result.contains(where: { $0.frame.insetBy(dx: -5, dy: -5).intersects(rect) }) else { continue }
-            result.append(MapLabel(id: name, count: count, frame: rect))
-        }
-        return result
     }
 
     private var mapCanvas: some View {
@@ -218,41 +169,16 @@ private struct OriginOverview: View {
             let summary = vm.summary(for: scope)
             let transform = geometry.viewTransform(size: geo.size, zoom: viewport.zoom, pan: viewport.panOffset)
             let counts = summary.records.mapValues { $0.count }
-            let markers = labels(geometry: geometry, summary: summary, size: geo.size, transform: transform)
-            ZStack(alignment: .topLeading) {
-                Canvas { ctx, size in
-                    guard let transform else { return }
-                    drawMap(context: ctx, size: size, geometry: geometry, transform: transform, counts: counts)
-                }
-                ForEach(markers) { marker in
-                    Group {
-                        if marker.count == 0 {
-                            Text(marker.id)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            HStack(spacing: 5) {
-                                Text(marker.id)
-                                Text("\(marker.count)").monospacedDigit().foregroundStyle(scheme == .dark ? Color.mint : Theme.primary)
-                            }
-                            .frame(width: marker.frame.width, height: marker.frame.height)
-                            .background(Color(uiColor: .systemBackground).opacity(0.95), in: Capsule())
-                            .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
-                        }
-                    }
-                    .font(.system(size: 12, weight: marker.count == 0 ? .medium : .semibold))
-                    .lineLimit(1)
-                    .position(x: marker.frame.midX, y: marker.frame.midY)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { app.mapPath.append(scope.route(for: marker.id)) }
-                }
+            Canvas { ctx, size in
+                guard let transform else { return }
+                drawMap(context: ctx, size: size, geometry: geometry, transform: transform, counts: counts)
             }
-            .background(scheme == .dark ? Color(red: 0.07, green: 0.14, blue: 0.18) : Color(red: 0.83, green: 0.91, blue: 0.94))
+            .background(scheme == .dark ? Color(red: 0.07, green: 0.14, blue: 0.18) : Color(red: 0.79, green: 0.89, blue: 0.94))
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture { location in
                 guard let transform else { return }
-                let label = markers.first { $0.frame.contains(location) }
-                if let name = label?.id ?? geometry.place(at: location, transform: transform, counts: counts) {
+                if let name = geometry.place(at: location, transform: transform, counts: counts) {
                     app.mapPath.append(scope.route(for: name))
                 }
             }
@@ -290,10 +216,11 @@ private struct OriginOverview: View {
             Button {
                 if viewport.zoom > 1 { viewport.showAll() } else { viewport.focusMap() }
             } label: {
-                Text(viewport.zoom > 1 ? "全图" : "聚焦")
-                    .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                Image(systemName: viewport.zoom > 1 ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
+                    .font(.body.weight(.semibold))
                     .frame(width: 46, height: 46).contentShape(Circle())
             }
+            .accessibilityLabel(viewport.zoom > 1 ? "显示全图" : "聚焦主要产地")
             .background(.regularMaterial, in: Circle())
             VStack(spacing: 0) {
                 zoomButton("plus", "放大地图") { viewport.step(1.5) }
