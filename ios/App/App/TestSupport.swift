@@ -260,8 +260,8 @@ enum CoreRegression {
         let removedComment = try draft.applying("")
         report(draft.editingIndex == 0 && removedComment == ["B"], "删除后面的评论保留编辑，空文本删除当前评论")
 
-        let legacy = ["categories": ["旧类别"], "category_rank": ["旧类别": 2]] as [String: Any]
-        report(SyncDiff.recordEqual(SyncDiff.normalizeFood(legacy), SyncDiff.normalizeFood([:])),
+        let legacyCategoryFields = ["categories": ["旧类别"], "category_rank": ["旧类别": 2]] as [String: Any]
+        report(SyncDiff.recordEqual(SyncDiff.normalizeFood(legacyCategoryFields), SyncDiff.normalizeFood([:])),
                "旧类别和排名不会引发同步冲突")
 
         TestFixture.install()
