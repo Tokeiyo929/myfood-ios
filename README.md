@@ -72,6 +72,8 @@ python3 tests/backend_api_test.py http://localhost:8787
 
 世界和分省地图铺满页面，默认聚焦记录最多的可识别产地。单指拖动，双指捏合缩放。单指双击放大，双指轻点缩小，双指双击回到全图。地图随本机记录更新，手动同步入口在「设置」。
 
+地图按分辨率在后台绘制可见分块，缩放时复用底图。实现参考 [Leaflet GridLayer 的分层缓存](https://github.com/Leaflet/Leaflet/blob/v1.9.4/src/layer/tile/GridLayer.js#L415-L455)、[vfr/Reader 的缩略图与分块叠加](https://github.com/vfr/Reader/blob/a47343baf2aa4983ea3133f52001f70044b04df6/Sources/ReaderContentView.m#L162-L176) 和 [MapLibre Native iOS 的手势优先级](https://github.com/maplibre/maplibre-native/blob/ddd6423ad61ea4410adc89d542357b522cfc1eb0/platform/ios/src/MLNMapView.mm#L932-L975)。模拟器巡检在世界地图上连续平移 60 次，控制台 MAP_PAN 输出滚动回调耗时、绘图线程与屏幕刷新回调统计。模拟器指标不能代表真机帧率。
+
 世界地图使用 [Natural Earth 1:50m](https://www.naturalearthdata.com/) 的公有领域数据，采用 Equal Earth 等积投影，离线绘制。使用 `tools/build_world_map.py` 可根据脚本说明从 v5.1.2 原始文件重建简化的 GeoJSON。
 
 ## 交互和同步

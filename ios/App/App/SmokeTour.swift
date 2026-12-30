@@ -81,6 +81,13 @@ enum SmokeTour {
         try await waitUntil("地图加载") { app.foodMap.mapReady }
         try await Task.sleep(for: .milliseconds(500))
         try await shot("05-map-world")
+        #if DEBUG
+        guard let surface = FoodMapSurface.smokeWorld else { throw APIError(message: "未找到已显示的世界地图") }
+        let startOffset = try await surface.smokePan()
+        try await Task.sleep(for: .milliseconds(500))
+        try await shot("05a-map-pan")
+        surface.smokeRestore(startOffset)
+        #endif
         guard app.foodMap.world.records["中国"]?.count == app.foodMap.china.count,
               app.foodMap.world.records["巴西"] != nil else { throw APIError(message: "世界地图统计错误") }
         app.mapPath = [OriginScope.world.route(for: "中国")]

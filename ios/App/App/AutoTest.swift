@@ -413,6 +413,11 @@ enum AutoTest {
             check(features.contains { $0.numberOfTouchesRequired == 1 && $0.numberOfTapsRequired == 2 } &&
                   features.contains { $0.numberOfTouchesRequired == 2 && $0.numberOfTapsRequired == 1 },
                   "单指双击和双指轻点可代替缩放按钮")
+            #if DEBUG
+            let mountedTiles = mapSurface.renderedTiles
+            check(mountedTiles != nil && mountedTiles?.superlayer?.superlayer === nativeScroll.layer,
+                  "地图高清瓦片随原生滚动内容移动")
+            #endif
             let oldX = nativeScroll.contentOffset.x
             nativeScroll.setContentOffset(CGPoint(x: oldX - 40, y: nativeScroll.contentOffset.y), animated: false)
             check(abs((mapSurface.mapTransform?.tx ?? 0) - initialMapTransform.tx - 40) < 1,
@@ -427,6 +432,15 @@ enum AutoTest {
                           "地图双击以触点放大")
                 } else { check(false, "放大后地图视口可用") }
             }
+            #if DEBUG
+            check(mountedTiles === mapSurface.renderedTiles, "平移与缩放复用地图瓦片层")
+            let sampleCounts = OriginSummary(["中国": [DecoratedRecord(record: ["id": 1])]])
+            mapSurface.update(summary: sampleCounts) { _ in }
+            let updatedTiles = mapSurface.renderedTiles
+            mapSurface.update(summary: sampleCounts) { _ in }
+            check(updatedTiles !== mountedTiles && updatedTiles === mapSurface.renderedTiles,
+                  "产地数量改变才更新瓦片，相同统计复用缓存")
+            #endif
             mapSurface.showAll(animated: false)
             check(abs(nativeScroll.zoomScale - 1) < 0.01 && abs((mapSurface.mapTransform?.ty ?? 0) - 330) < 2,
                   "地图缩回全图后居中")
@@ -458,7 +472,7 @@ enum AutoTest {
         detail.saveDetail()
         try await waitUntil { !detail.saving }
         let localMap = FoodMapViewModel()
-        localMap.rebuild()
+        await localMap.rebuild()
         check(TestFixture.requests.count == before && OfflineStore.pendingMutations().last?.clientKey == "local-detail"
               && localMap.byOrigin["福建"]?.first?.id == -1, "离线原产地立即上图并绑定创建键")
         detail.deleteCurrent()

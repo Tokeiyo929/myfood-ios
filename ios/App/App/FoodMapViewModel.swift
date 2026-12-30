@@ -40,9 +40,10 @@ struct OriginSummary {
 @MainActor
 @Observable
 final class FoodMapViewModel {
-    private(set) var china = OriginSummary()
-    private(set) var world = OriginSummary()
-    private(set) var byOrigin: [String: [DecoratedRecord]] = [:]
+    private var index: OriginIndex?
+    var china: OriginSummary { index?.china ?? OriginSummary() }
+    var world: OriginSummary { index?.world ?? OriginSummary() }
+    var byOrigin: [String: [DecoratedRecord]] { index?.byOrigin ?? [:] }
 
     func summary(for scope: OriginScope) -> OriginSummary {
         switch scope {
@@ -51,7 +52,7 @@ final class FoodMapViewModel {
         }
     }
 
-    var dataReady = false
+    var dataReady: Bool { index != nil }
     private var loading = false
     var needsRefresh = true
     var mapReady: Bool { dataReady }
@@ -62,29 +63,47 @@ final class FoodMapViewModel {
     }
 
     private func loadData() async {
-        guard !loading else { return }
+        guard needsRefresh, !loading else { return }
         loading = true
         defer { loading = false }
         if FoodChanges.savedCursor() == nil { await SyncEngine.automatic() }
-        guard !Task.isCancelled else { return }
-        rebuild()
+        await rebuild()
     }
 
-    func rebuild() {
-        group(OfflineStore.cachedRecords())
-        needsRefresh = false
-        dataReady = true
+    func rebuild() async {
+        // 如果分组期间又收到本地编辑或同步通知，直接采用最新的记录快照。
+        repeat {
+            needsRefresh = false
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                OriginIndex(OfflineStore.cachedRecords())
+            }.value
+            if !needsRefresh { index = snapshot }
+        } while needsRefresh
     }
 
     func group(_ records: [[String: Any]]) {
+        index = OriginIndex(records)
+    }
+}
+
+private struct OriginIndex {
+    let china: OriginSummary
+    let world: OriginSummary
+    let byOrigin: [String: [DecoratedRecord]]
+
+    init(_ records: [[String: Any]]) {
         var grouped: [String: [DecoratedRecord]] = [:]
         var countries: [String: [DecoratedRecord]] = [:]
         var domestic: [String: [DecoratedRecord]] = [:]
         let provinces = Set(FoodOrigin.china)
         let regions = Set(FoodOrigin.world)
+        var places: [String: String] = [:]
         for record in records {
-            let place = FoodOrigin.group(record["origin_country"] as? String)
-            let food = RecordDecorator.decorate(record)
+            let raw = record["origin_country"] as? String ?? ""
+            let place = places[raw] ?? FoodOrigin.group(raw)
+            places[raw] = place
+            // 地图只需要原始记录和标题，跳过历史卡片的口味和配料排版。
+            let food = DecoratedRecord(record: record)
             grouped[place, default: []].append(food)
             if provinces.contains(place) || place == "中国" {
                 domestic[place, default: []].append(food)

@@ -52,7 +52,123 @@ private struct OriginMapSurface: UIViewRepresentable {
     }
 }
 
-// UIScrollView 负责惯性、边界回弹和手势协调。底图按当前视口绘制，放大时无需生成整张大位图。
+// 地图图层跟随滚动内容一起合成。滚动回调只记位置，不在主线程重新描画地图。
+private final class FoodTileLayer: CATiledLayer {
+    override class func fadeDuration() -> CFTimeInterval { 0 }
+}
+
+// CATiledLayer 可并发请求多个分块。渲染时仅读取不可变的几何和已解析的颜色。
+private final class FoodTileRenderer: NSObject, CALayerDelegate, @unchecked Sendable {
+    private let regions: [(path: CGPath, box: CGRect, color: CGColor)]
+    private let points: [(box: CGRect, color: CGColor)]
+    private let ocean: CGColor
+    private let border: CGColor
+    private let transform: CGAffineTransform
+    private let size: CGSize
+    private let screenScale: CGFloat
+
+    #if DEBUG
+    private let statsLock = NSLock()
+    private var jobs = (tiles: 0, main: 0)
+
+    func drawCounts() -> (tiles: Int, main: Int) {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return jobs
+    }
+    #endif
+
+    @MainActor
+    init(geometry: FoodMapGeometry, counts: [String: Int], size: CGSize, scale: CGFloat,
+         transform: CGAffineTransform, ocean: CGColor, dark: Bool) {
+        self.size = size
+        self.screenScale = scale
+        self.transform = transform
+        self.ocean = ocean
+        border = (dark ? UIColor(white: 0.1, alpha: 1) : .white).cgColor
+        let land = dark ? UIColor(white: 0.22, alpha: 1) : UIColor(red: 0.90, green: 0.91, blue: 0.88, alpha: 1)
+        let primary = UIColor(dark ? Color.mint : Theme.primary)
+        let colors = counts.mapValues { n in
+            primary.withAlphaComponent(n > 9 ? 1 : n > 4 ? 0.82 : n > 1 ? 0.62 : 0.42).cgColor
+        }
+        regions = geometry.paths.map { region in
+            (region.path.cgPath, region.path.boundingRect, colors[region.name] ?? land.cgColor)
+        }
+        points = geometry.mainBounds.compactMap { name, box in
+            guard let color = colors[name] else { return nil }
+            return (box, color)
+        }
+        super.init()
+    }
+
+    func draw(_ layer: CALayer, in ctx: CGContext) {
+        #if DEBUG
+        statsLock.lock()
+        jobs.tiles += 1
+        if Thread.isMainThread { jobs.main += 1 }
+        statsLock.unlock()
+        #endif
+        paint(ctx)
+    }
+
+    // 较小的常驻缩略图覆盖整个内容区域，避免高速滚动时出现空白格。
+    func preview() -> CGImage? {
+        let scale = min(screenScale * 1.5, 1600 / max(size.width, size.height))
+        let width = Int(ceil(size.width * scale)), height = Int(ceil(size.height * scale))
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: CGFloat(width) / size.width, y: -CGFloat(height) / size.height)
+        paint(ctx)
+        return ctx.makeImage()
+    }
+
+    private func paint(_ ctx: CGContext) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setFillColor(ocean)
+        ctx.fill(ctx.boundingBoxOfClipPath)
+        let zoom = hypot(ctx.ctm.a, ctx.ctm.b) / screenScale
+        let scale = transform.a * zoom
+        guard scale > 0 else { return }
+        ctx.concatenate(transform)
+        let visible = ctx.boundingBoxOfClipPath.insetBy(dx: -4 / scale, dy: -4 / scale)
+        ctx.setStrokeColor(border)
+        ctx.setLineWidth((size.width * zoom > 800 ? 1.1 : 0.55) / scale)
+        ctx.setLineJoin(.round)
+        for (path, box, color) in regions where box.intersects(visible) {
+            ctx.setFillColor(color)
+            ctx.addPath(path)
+            ctx.drawPath(using: .eoFillStroke)
+        }
+        ctx.setLineWidth(0.7 / scale)
+        for (box, color) in points where box.intersects(visible) && box.width * box.height * scale * scale < 30 {
+            let r = 2.8 / scale
+            ctx.setFillColor(color)
+            ctx.addEllipse(in: CGRect(x: box.midX - r, y: box.midY - r, width: r * 2, height: r * 2))
+            ctx.drawPath(using: .fillStroke)
+        }
+    }
+}
+
+#if DEBUG
+private final class MapDisplayProbe: NSObject {
+    private(set) var frames = 0
+    private(set) var missed = 0
+    private var lastTarget: CFTimeInterval?
+
+    @objc func frame(_ link: CADisplayLink) {
+        let interval = link.targetTimestamp - link.timestamp
+        if let lastTarget, interval > 0 {
+            missed += max(0, Int(((link.timestamp - lastTarget) / interval).rounded()))
+        }
+        lastTarget = link.targetTimestamp
+        frames += 1
+    }
+}
+#endif
+
 final class FoodMapSurface: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()
     private let content = UIView()
@@ -64,7 +180,41 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
     private var selectPlace: ((String) -> Void)?
     private var configuring = false
     private var lastSize: CGSize = .zero
-    private let outlines: [(name: String, path: CGPath, bounds: CGRect)]
+    private var tiles: FoodTileLayer?
+    private var renderer: FoodTileRenderer?
+    private let overviewLayer = CALayer()
+
+    #if DEBUG
+    private(set) static weak var smokeWorld: FoodMapSurface?
+    var renderedTiles: CATiledLayer? { tiles }
+
+    // 在真实可见的地图上连续移动滚动视口，记录每轮回调耗时，供模拟器回归比较。
+    func smokePan() async throws -> CGPoint {
+        let start = scroll.contentOffset
+        let destination = max(0, start.x - bounds.width * 0.95)
+        guard let original = tiles, start.x > destination else { throw APIError(message: "地图未准备好平移") }
+        let probe = MapDisplayProbe()
+        let link = CADisplayLink(target: probe, selector: #selector(MapDisplayProbe.frame(_:)))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        var durations: [Double] = []
+        for frame in 1...60 {
+            let x = start.x + (destination - start.x) * CGFloat(frame) / 60
+            let begin = CACurrentMediaTime()
+            scroll.setContentOffset(CGPoint(x: x, y: start.y), animated: false)
+            durations.append((CACurrentMediaTime() - begin) * 1000)
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        guard original === tiles, abs(scroll.contentOffset.x - destination) < 1 else {
+            throw APIError(message: "地图平移时图层被重置")
+        }
+        let jobs = renderer?.drawCounts() ?? (tiles: 0, main: 0)
+        print("MAP_PAN callbacks=60 tile_replacements=0 callback_p95_ms=\(durations.sorted()[56]) tiles=\(jobs.tiles) main_thread_tiles=\(jobs.main) display_ticks=\(probe.frames) missed_ticks=\(probe.missed)")
+        return start
+    }
+
+    func smokeRestore(_ point: CGPoint) { scroll.setContentOffset(point, animated: false) }
+    #endif
 
     init(scope: OriginScope, viewport: FoodMapViewport) {
         let map = scope == .world ? FoodMapGeometry.world : FoodMapGeometry.china
@@ -72,9 +222,11 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
         world = scope == .world
         focus = scope == .world ? "中国" : "湖北"
         self.viewport = viewport
-        outlines = map.paths.map { ($0.name, $0.path.cgPath, $0.path.boundingRect) }
         super.init(frame: .zero)
-        contentMode = .redraw
+        #if DEBUG
+        if world && SmokeTour.enabled { Self.smokeWorld = self }
+        #endif
+        content.layer.addSublayer(overviewLayer)
         scroll.backgroundColor = .clear
         scroll.delegate = self
         scroll.contentInsetAdjustmentBehavior = .never
@@ -83,7 +235,9 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
         scroll.scrollsToTop = false
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = FoodMapViewport.maxZoom
-        scroll.decelerationRate = .normal
+        scroll.decelerationRate = .fast
+        scroll.bounces = false
+        scroll.bouncesZoom = false
         scroll.addSubview(content)
         addSubview(scroll)
 
@@ -97,12 +251,17 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
         overview.numberOfTouchesRequired = 2
         overview.numberOfTapsRequired = 2
         shrink.require(toFail: overview)
-        for gesture in [tap, double, shrink, overview] { scroll.addGestureRecognizer(gesture) }
+        // 移动或捏合优先，收指时不再额外触发点选、缩小或全图。
+        for gesture in [tap, double, shrink, overview] {
+            scroll.addGestureRecognizer(gesture)
+            gesture.require(toFail: scroll.panGestureRecognizer)
+            if let pinch = scroll.pinchGestureRecognizer { gesture.require(toFail: pinch) }
+        }
         isAccessibilityElement = true
         accessibilityLabel = scope.title
         accessibilityTraits = .adjustable
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FoodMapSurface, _: UITraitCollection) in
-            view.setNeedsDisplay()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (view: FoodMapSurface, _: UITraitCollection) in
+            view.installTiles()
         }
     }
 
@@ -125,7 +284,7 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
             })
         }
         accessibilityCustomActions = actions
-        setNeedsDisplay()
+        installTiles()
     }
 
     override func layoutSubviews() {
@@ -144,7 +303,7 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
         scroll.contentOffset = CGPoint(x: max(0, content.center.x - bounds.midX - delta.width),
                                        y: max(0, content.center.y - bounds.midY - delta.height))
         configuring = false
-        setNeedsDisplay()
+        installTiles()
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
@@ -167,7 +326,6 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !configuring, lastSize != .zero else { return }
         viewport.remember(zoom: scroll.zoomScale, offset: offset)
-        setNeedsDisplay()
     }
 
     var mapTransform: CGAffineTransform? {
@@ -213,37 +371,46 @@ final class FoodMapSurface: UIView, UIScrollViewDelegate {
         zoom(by: 0.5, at: CGPoint(x: bounds.midX, y: bounds.midY), animated: false)
     }
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    // 只在尺寸、配色或产地计数变化时替换图层。平移和缩放沿用同一套瓦片。
+    private func installTiles() {
+        let size = content.bounds.size
+        guard let fit = geometry.viewTransform(size: size, zoom: 1, pan: .zero) else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
         let ocean = dark ? UIColor(red: 0.07, green: 0.14, blue: 0.18, alpha: 1)
                          : UIColor(red: 0.79, green: 0.89, blue: 0.94, alpha: 1)
-        ctx.setFillColor(ocean.cgColor)
-        ctx.fill(rect)
-        guard let transform = mapTransform else { return }
-        let land = dark ? UIColor(white: 0.22, alpha: 1) : UIColor(red: 0.90, green: 0.91, blue: 0.88, alpha: 1)
-        let primary = UIColor(dark ? Color.mint : Theme.primary)
-        func shade(_ name: String) -> CGColor {
-            guard let n = counts[name] else { return land.cgColor }
-            return primary.withAlphaComponent(n > 9 ? 1 : n > 4 ? 0.82 : n > 1 ? 0.62 : 0.42).cgColor
-        }
-        ctx.concatenate(transform)
-        let visible = rect.applying(transform.inverted())
-        ctx.setStrokeColor((dark ? UIColor(white: 0.1, alpha: 1) : .white).cgColor)
-        ctx.setLineWidth((transform.a * geometry.extent.width > 800 ? 1.1 : 0.55) / transform.a)
-        ctx.setLineJoin(.round)
-        for (name, path, box) in outlines where box.intersects(visible) {
-            ctx.setFillColor(shade(name))
-            ctx.addPath(path)
-            ctx.drawPath(using: .eoFillStroke)
-        }
-        ctx.setLineWidth(0.7 / transform.a)
-        for (name, box) in geometry.mainBounds where counts[name] != nil {
-            guard box.width * box.height * transform.a * transform.a < 30 else { continue }
-            let r = 2.8 / transform.a
-            ctx.setFillColor(shade(name))
-            ctx.addEllipse(in: CGRect(x: box.midX - r, y: box.midY - r, width: 2 * r, height: 2 * r))
-            ctx.drawPath(using: .fillStroke)
+        let scale = max(1, traitCollection.displayScale)
+        let drawing = FoodTileRenderer(geometry: geometry, counts: counts, size: size, scale: scale,
+                                       transform: fit, ocean: ocean.cgColor, dark: dark)
+        let layer = FoodTileLayer()
+        layer.frame = content.bounds
+        layer.contentsScale = scale
+        layer.tileSize = CGSize(width: 512, height: 512)
+        let bias = Int(ceil(log2(FoodMapViewport.maxZoom)))
+        layer.levelsOfDetail = bias + 1
+        layer.levelsOfDetailBias = bias
+        layer.isOpaque = true
+        layer.delegate = drawing
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backgroundColor = ocean
+        overviewLayer.frame = content.bounds
+        tiles?.removeFromSuperlayer()
+        renderer = drawing
+        tiles = layer
+        content.layer.addSublayer(layer)
+        layer.setNeedsDisplay()
+        CATransaction.commit()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let image = drawing.preview() else { return }
+            DispatchQueue.main.async {
+                guard let self, self.renderer === drawing else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.overviewLayer.contents = image
+                CATransaction.commit()
+            }
         }
     }
 }
@@ -279,6 +446,6 @@ private struct OriginFoodsView: View {
         }
         .navigationTitle(place)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { if app.foodMap.needsRefresh { app.foodMap.rebuild() } }
+        .onAppear { app.foodMap.onAppear() }
     }
 }
