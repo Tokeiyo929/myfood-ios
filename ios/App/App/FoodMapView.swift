@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct FoodMapView: View {
     var body: some View {
@@ -17,244 +18,233 @@ private struct OriginOverview: View {
     let scope: OriginScope
     @State private var viewport = FoodMapViewport()
     @Environment(AppModel.self) private var app
-    @Environment(\.colorScheme) private var scheme
-    private var vm: FoodMapViewModel { app.foodMap }
-
-    @State private var pendingRoute: FoodMapRoute?
-
-    private var showingList: Binding<Bool> {
-        Binding(get: {
-            vm.listScope == scope || (scope == .world && vm.listScope == .all)
-        }, set: { visible in
-            if !visible { vm.listScope = nil }
-        })
-    }
 
     var body: some View {
+        let vm = app.foodMap
         Group {
             if vm.dataReady {
-                mapCanvas
-                    .overlay(alignment: .bottomTrailing) { mapControls.padding(14) }
+                OriginMapSurface(scope: scope, summary: vm.summary(for: scope), viewport: viewport) { place in
+                    app.mapPath.append(scope.route(for: place))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle(scope.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if vm.loading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button {
-                        Task { await vm.loadData() }
-                    } label: {
-                        Image(systemName: vm.statusText.isEmpty ? "arrow.clockwise" : "icloud.slash")
-                    }
-                    .accessibilityLabel(vm.statusText.isEmpty ? "刷新地图" : "同步未完成，重试")
-                }
-                Button {
-                    vm.listScope = vm.summary(for: scope).count == 0 && scope == .world ? .all : scope
-                } label: {
-                    Image(systemName: "list.bullet")
-                }
-                .accessibilityLabel("产地列表")
-            }
-        }
-        .sheet(isPresented: showingList, onDismiss: {
-            if let route = pendingRoute {
-                pendingRoute = nil
-                app.mapPath.append(route)
-            }
-        }) {
-            NavigationStack {
-                VStack(spacing: 0) {
-                    if scope == .world {
-                        Picker("列表范围", selection: Binding(get: { vm.listScope ?? .world }, set: { vm.listScope = $0 })) {
-                            Text("国家和地区").tag(OriginScope.world)
-                            Text("全部产地").tag(OriginScope.all)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 16)
-                    }
-                    originList(scope: vm.listScope ?? scope)
-                }
-                .navigationTitle(scope == .china ? "国内产地" : "产地列表")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { vm.listScope = nil }
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
         .onAppear { vm.onAppear() }
     }
+}
 
-    private func originList(scope: OriginScope) -> some View {
-        let summary = vm.summary(for: scope)
-        let total = summary.places.filter { $0 != FoodOrigin.missing }.count
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(total == 0 ? "原产地" : "\(total) 个产地")
-                    .font(.title3.bold())
-                Spacer()
-                Text("\(summary.count) 条记录").font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            if !vm.statusText.isEmpty {
-                Text(vm.statusText).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18)
-            }
-            Divider()
-            if summary.places.isEmpty {
-                VStack(spacing: 12) {
-                    Text(scope == .all ? "还没有美食记录" : "还没有这个地区的记录").font(.headline)
-                    Text("在食物详情填写原产地后，就能在这里看到。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(summary.places, id: \.self) { place in
-                    let records = summary.records[place] ?? []
-                    Button {
-                        pendingRoute = scope.route(for: place)
-                        vm.listScope = nil
-                    } label: {
-                        HStack(spacing: 12) {
-                            if scope != .all {
-                                RoundedRectangle(cornerRadius: 2).fill(shade(records.count)).frame(width: 5, height: 34)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(scope == .china && place == "中国" ? "未注明省份" : place).font(.body.weight(.medium)).lineLimit(1)
-                                let names = previewNames(records)
-                                Text(names.isEmpty ? "未命名" : names.joined(separator: "、"))
-                                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            Text("\(records.count)").monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .listStyle(.plain)
-            }
+private struct OriginMapSurface: UIViewRepresentable {
+    let scope: OriginScope
+    let summary: OriginSummary
+    let viewport: FoodMapViewport
+    let select: (String) -> Void
+
+    func makeUIView(context: Context) -> FoodMapSurface {
+        FoodMapSurface(scope: scope, viewport: viewport)
+    }
+
+    func updateUIView(_ view: FoodMapSurface, context: Context) {
+        view.update(summary: summary, select: select)
+    }
+}
+
+// UIScrollView 负责惯性、边界回弹和手势协调。底图按当前视口绘制，放大时无需生成整张大位图。
+final class FoodMapSurface: UIView, UIScrollViewDelegate {
+    private let scroll = UIScrollView()
+    private let content = UIView()
+    private let geometry: FoodMapGeometry
+    private let viewport: FoodMapViewport
+    private let world: Bool
+    private var counts: [String: Int] = [:]
+    private var focus: String
+    private var selectPlace: ((String) -> Void)?
+    private var configuring = false
+    private var lastSize: CGSize = .zero
+    private let outlines: [(name: String, path: CGPath, bounds: CGRect)]
+
+    init(scope: OriginScope, viewport: FoodMapViewport) {
+        let map = scope == .world ? FoodMapGeometry.world : FoodMapGeometry.china
+        geometry = map
+        world = scope == .world
+        focus = scope == .world ? "中国" : "湖北"
+        self.viewport = viewport
+        outlines = map.paths.map { ($0.name, $0.path.cgPath, $0.path.boundingRect) }
+        super.init(frame: .zero)
+        contentMode = .redraw
+        scroll.backgroundColor = .clear
+        scroll.delegate = self
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.scrollsToTop = false
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = FoodMapViewport.maxZoom
+        scroll.decelerationRate = .normal
+        scroll.addSubview(content)
+        addSubview(scroll)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(openPlace(_:)))
+        let double = UITapGestureRecognizer(target: self, action: #selector(enlarge(_:)))
+        double.numberOfTapsRequired = 2
+        tap.require(toFail: double)
+        let shrink = UITapGestureRecognizer(target: self, action: #selector(reduce(_:)))
+        shrink.numberOfTouchesRequired = 2
+        let overview = UITapGestureRecognizer(target: self, action: #selector(resetMap))
+        overview.numberOfTouchesRequired = 2
+        overview.numberOfTapsRequired = 2
+        shrink.require(toFail: overview)
+        for gesture in [tap, double, shrink, overview] { scroll.addGestureRecognizer(gesture) }
+        isAccessibilityElement = true
+        accessibilityLabel = scope.title
+        accessibilityTraits = .adjustable
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FoodMapSurface, _: UITraitCollection) in
+            view.setNeedsDisplay()
         }
     }
 
-    private func previewNames(_ records: [DecoratedRecord]) -> [String] {
-        var names: [String] = []
-        for food in records {
-            let name = food.name.isEmpty ? food.brand : food.name
-            if !name.isEmpty && !names.contains(name) { names.append(name) }
-            if names.count == 3 { break }
+    required init?(coder: NSCoder) { fatalError("Use init(scope:viewport:)") }
+
+    func update(summary: OriginSummary, select: @escaping (String) -> Void) {
+        selectPlace = select
+        let next = summary.records.mapValues { $0.count }
+        if let name = summary.places.first(where: { geometry.anchors[$0] != nil }) { focus = name }
+        guard counts != next || accessibilityCustomActions == nil else { return }
+        counts = next
+        var actions = [UIAccessibilityCustomAction(name: "显示全图") { [weak self] _ in
+            self?.showAll(animated: false)
+            return true
+        }]
+        for name in summary.places where geometry.anchors[name] != nil {
+            actions.append(UIAccessibilityCustomAction(name: "\(name)，\(next[name] ?? 0) 条记录") { [weak self] _ in
+                self?.selectPlace?(name)
+                return true
+            })
         }
-        return names
+        accessibilityCustomActions = actions
+        setNeedsDisplay()
     }
 
-    private func shade(_ count: Int) -> Color {
-        if count == 0 { return scheme == .dark ? Color(white: 0.22) : Color(red: 0.90, green: 0.91, blue: 0.88) }
-        let primary = scheme == .dark ? Color.mint : Theme.primary
-        return primary.opacity(count > 9 ? 1 : count > 4 ? 0.82 : count > 1 ? 0.62 : 0.42)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0, bounds.size != lastSize else { return }
+        configuring = true
+        lastSize = bounds.size
+        viewport.layout(size: bounds.size, geometry: geometry, focus: focus, world: world)
+        scroll.frame = bounds
+        scroll.setZoomScale(1, animated: false)
+        content.frame = CGRect(origin: .zero, size: viewport.fitted)
+        scroll.contentSize = viewport.fitted
+        scroll.setZoomScale(viewport.zoom, animated: false)
+        centerContent()
+        let delta = viewport.panOffset
+        scroll.contentOffset = CGPoint(x: max(0, content.center.x - bounds.midX - delta.width),
+                                       y: max(0, content.center.y - bounds.midY - delta.height))
+        configuring = false
+        setNeedsDisplay()
     }
 
-    private var mapCanvas: some View {
-        GeometryReader { geo in
-            let geometry = scope == .world ? FoodMapGeometry.world : FoodMapGeometry.china
-            let summary = vm.summary(for: scope)
-            let transform = geometry.viewTransform(size: geo.size, zoom: viewport.zoom, pan: viewport.panOffset)
-            let counts = summary.records.mapValues { $0.count }
-            Canvas { ctx, size in
-                guard let transform else { return }
-                drawMap(context: ctx, size: size, geometry: geometry, transform: transform, counts: counts)
-            }
-            .background(scheme == .dark ? Color(red: 0.07, green: 0.14, blue: 0.18) : Color(red: 0.79, green: 0.89, blue: 0.94))
-            .clipped()
-            .contentShape(Rectangle())
-            .onTapGesture { location in
-                guard let transform else { return }
-                if let name = geometry.place(at: location, transform: transform, counts: counts) {
-                    app.mapPath.append(scope.route(for: name))
-                }
-            }
-            .gesture(panZoomGesture(size: geo.size))
-            .onChange(of: geo.size, initial: true) { _, size in
-                let focus = summary.places.first(where: { geometry.anchors[$0] != nil })
-                viewport.layout(size: size, geometry: geometry, focus: focus ?? (scope == .world ? "中国" : "湖北"),
-                                world: scope == .world)
-            }
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerContent()
+        scrollViewDidScroll(scrollView)
+    }
+
+    private func centerContent() {
+        content.center = CGPoint(x: max(scroll.contentSize.width, bounds.width) / 2,
+                                 y: max(scroll.contentSize.height, bounds.height) / 2)
+    }
+
+    private var offset: CGSize {
+        CGSize(width: content.center.x - scroll.contentOffset.x - bounds.midX,
+               height: content.center.y - scroll.contentOffset.y - bounds.midY)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !configuring, lastSize != .zero else { return }
+        viewport.remember(zoom: scroll.zoomScale, offset: offset)
+        setNeedsDisplay()
+    }
+
+    var mapTransform: CGAffineTransform? {
+        geometry.viewTransform(size: bounds.size, zoom: scroll.zoomScale, pan: offset)
+    }
+
+    @objc private func openPlace(_ tap: UITapGestureRecognizer) {
+        guard !scroll.isDecelerating, !scroll.isZooming, let transform = mapTransform else { return }
+        if let name = geometry.place(at: tap.location(in: self), transform: transform, counts: counts) {
+            selectPlace?(name)
         }
     }
 
-    private func drawMap(context: GraphicsContext, size: CGSize, geometry: FoodMapGeometry,
-                         transform: CGAffineTransform, counts: [String: Int]) {
-        var ctx = context
+    @objc private func enlarge(_ tap: UITapGestureRecognizer) {
+        zoom(by: 2, at: tap.location(in: self), animated: true)
+    }
+
+    @objc private func reduce(_ tap: UITapGestureRecognizer) {
+        zoom(by: 0.5, at: tap.location(in: self), animated: true)
+    }
+
+    @objc private func resetMap() { showAll(animated: true) }
+
+    func showAll(animated: Bool) {
+        scroll.setZoomScale(1, animated: animated && !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    func zoom(by factor: CGFloat, at point: CGPoint, animated: Bool) {
+        let level = min(scroll.maximumZoomScale, max(scroll.minimumZoomScale, scroll.zoomScale * factor))
+        guard level != scroll.zoomScale else { return }
+        let target = content.convert(point, from: self)
+        let width = bounds.width / level
+        let height = bounds.height / level
+        let rect = CGRect(x: target.x - width / 2, y: target.y - height / 2, width: width, height: height)
+        scroll.zoom(to: rect, animated: animated && !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    override func accessibilityIncrement() {
+        zoom(by: 2, at: CGPoint(x: bounds.midX, y: bounds.midY), animated: false)
+    }
+
+    override func accessibilityDecrement() {
+        zoom(by: 0.5, at: CGPoint(x: bounds.midX, y: bounds.midY), animated: false)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let ocean = dark ? UIColor(red: 0.07, green: 0.14, blue: 0.18, alpha: 1)
+                         : UIColor(red: 0.79, green: 0.89, blue: 0.94, alpha: 1)
+        ctx.setFillColor(ocean.cgColor)
+        ctx.fill(rect)
+        guard let transform = mapTransform else { return }
+        let land = dark ? UIColor(white: 0.22, alpha: 1) : UIColor(red: 0.90, green: 0.91, blue: 0.88, alpha: 1)
+        let primary = UIColor(dark ? Color.mint : Theme.primary)
+        func shade(_ name: String) -> CGColor {
+            guard let n = counts[name] else { return land.cgColor }
+            return primary.withAlphaComponent(n > 9 ? 1 : n > 4 ? 0.82 : n > 1 ? 0.62 : 0.42).cgColor
+        }
         ctx.concatenate(transform)
-        let visible = CGRect(origin: .zero, size: size).applying(transform.inverted())
-        let border = scheme == .dark ? Color(white: 0.1) : Color.white
-        let lineWidth = (transform.a * geometry.extent.width > 800 ? 1.1 : 0.55) / transform.a
-        for (name, path) in geometry.paths where path.boundingRect.intersects(visible) {
-            ctx.fill(path, with: .color(shade(counts[name] ?? 0)), style: FillStyle(eoFill: true))
-            ctx.stroke(path, with: .color(border), lineWidth: lineWidth)
+        let visible = rect.applying(transform.inverted())
+        ctx.setStrokeColor((dark ? UIColor(white: 0.1, alpha: 1) : .white).cgColor)
+        ctx.setLineWidth((transform.a * geometry.extent.width > 800 ? 1.1 : 0.55) / transform.a)
+        ctx.setLineJoin(.round)
+        for (name, path, box) in outlines where box.intersects(visible) {
+            ctx.setFillColor(shade(name))
+            ctx.addPath(path)
+            ctx.drawPath(using: .eoFillStroke)
         }
-        for (name, bounds) in geometry.mainBounds where counts[name] != nil {
-            guard bounds.width * bounds.height * transform.a * transform.a < 30 else { continue }
+        ctx.setLineWidth(0.7 / transform.a)
+        for (name, box) in geometry.mainBounds where counts[name] != nil {
+            guard box.width * box.height * transform.a * transform.a < 30 else { continue }
             let r = 2.8 / transform.a
-            let dot = Path(ellipseIn: CGRect(x: bounds.midX - r, y: bounds.midY - r, width: 2 * r, height: 2 * r))
-            ctx.fill(dot, with: .color(shade(counts[name] ?? 0)))
-            ctx.stroke(dot, with: .color(border), lineWidth: 0.7 / transform.a)
+            ctx.setFillColor(shade(name))
+            ctx.addEllipse(in: CGRect(x: box.midX - r, y: box.midY - r, width: 2 * r, height: 2 * r))
+            ctx.drawPath(using: .fillStroke)
         }
-    }
-
-    private var mapControls: some View {
-        VStack(spacing: 10) {
-            Button {
-                if viewport.zoom > 1 { viewport.showAll() } else { viewport.focusMap() }
-            } label: {
-                Image(systemName: viewport.zoom > 1 ? "arrow.down.right.and.arrow.up.left" : "viewfinder")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 46, height: 46).contentShape(Circle())
-            }
-            .accessibilityLabel(viewport.zoom > 1 ? "显示全图" : "聚焦主要产地")
-            .background(.regularMaterial, in: Circle())
-            VStack(spacing: 0) {
-                zoomButton("plus", "放大地图") { viewport.step(1.5) }
-                    .disabled(viewport.zoom >= FoodMapViewport.maxZoom)
-                Divider().frame(width: 32)
-                zoomButton("minus", "缩小地图") { viewport.step(1 / 1.5) }
-                    .disabled(viewport.zoom <= 1)
-            }
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-        }
-        .tint(scheme == .dark ? Color.mint : Theme.primary)
-        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
-    }
-
-    private func zoomButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.body.weight(.semibold)).frame(width: 46, height: 46)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel(title)
-    }
-
-    private func panZoomGesture(size: CGSize) -> some Gesture {
-        SimultaneousGesture(
-            DragGesture()
-                .onChanged { viewport.pan($0.translation) }
-                .onEnded { _ in viewport.endPan() },
-            MagnifyGesture()
-                .onChanged { gesture in
-                    let anchor = CGPoint(x: gesture.startAnchor.x * size.width, y: gesture.startAnchor.y * size.height)
-                    viewport.magnify(gesture.magnification, anchor: anchor)
-                }
-                .onEnded { _ in viewport.endMagnify() }
-        )
     }
 }
 

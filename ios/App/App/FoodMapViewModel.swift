@@ -7,7 +7,7 @@ enum FoodMapRoute: Hashable {
 }
 
 enum OriginScope: Hashable {
-    case world, china, all
+    case world, china
 
     func route(for place: String) -> FoodMapRoute {
         self == .world && place == "中国" ? .china : .place(place)
@@ -17,7 +17,6 @@ enum OriginScope: Hashable {
         switch self {
         case .world: "美食地图"
         case .china: "中国"
-        case .all: "全部产地"
         }
     }
 }
@@ -30,7 +29,6 @@ struct OriginSummary {
     init(_ records: [String: [DecoratedRecord]] = [:]) {
         self.records = records
         places = records.keys.sorted { a, b in
-            if a == FoodOrigin.missing || b == FoodOrigin.missing { return b == FoodOrigin.missing && a != b }
             let left = records[a]?.count ?? 0
             let right = records[b]?.count ?? 0
             return left == right ? a.localizedStandardCompare(b) == .orderedAscending : left > right
@@ -42,36 +40,32 @@ struct OriginSummary {
 @MainActor
 @Observable
 final class FoodMapViewModel {
-    private(set) var all = OriginSummary()
     private(set) var china = OriginSummary()
     private(set) var world = OriginSummary()
-    var byOrigin: [String: [DecoratedRecord]] { all.records }
+    private(set) var byOrigin: [String: [DecoratedRecord]] = [:]
 
     func summary(for scope: OriginScope) -> OriginSummary {
         switch scope {
         case .world: world
         case .china: china
-        case .all: all
         }
     }
 
-    var listScope: OriginScope?
-    var statusText = ""
     var dataReady = false
-    var loading = false
+    private var loading = false
     var needsRefresh = true
     var mapReady: Bool { dataReady }
 
     func onAppear() {
         guard needsRefresh, !loading else { return }
-        Task { await loadData(refresh: false) }
+        Task { await loadData() }
     }
 
-    func loadData(refresh: Bool = true) async {
+    private func loadData() async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        if refresh || FoodChanges.savedCursor() == nil { await SyncEngine.automatic() }
+        if FoodChanges.savedCursor() == nil { await SyncEngine.automatic() }
         guard !Task.isCancelled else { return }
         rebuild()
     }
@@ -79,7 +73,6 @@ final class FoodMapViewModel {
     func rebuild() {
         group(OfflineStore.cachedRecords())
         needsRefresh = false
-        statusText = SyncEngine.progress.failure == nil ? "" : "同步未完成，当前显示本机记录"
         dataReady = true
     }
 
@@ -100,22 +93,19 @@ final class FoodMapViewModel {
                 countries[place, default: []].append(food)
             }
         }
-        all = OriginSummary(grouped)
+        byOrigin = grouped
         china = OriginSummary(domestic)
         world = OriginSummary(countries)
     }
 }
 
 // 每一层地图独立保存视口，返回世界地图时保留原先的缩放与位置。
-@Observable
 final class FoodMapViewport {
     static let maxZoom: CGFloat = 24
     private(set) var zoom: CGFloat = 1
     private(set) var panOffset: CGSize = .zero
-    private var panBase: CGSize = .zero
-    private var pinchBase: CGFloat?
     private var size: CGSize = .zero
-    private var fitted: CGSize = .zero
+    private(set) var fitted: CGSize = .zero
     private var homeZoom: CGFloat = 1
     private var homeOffset: CGSize = .zero
 
@@ -137,21 +127,16 @@ final class FoodMapViewport {
             homeOffset.width -= min(inset, max(-inset, homeOffset.width))
         }
         if old.width == 0 || atHome {
-            focusMap()
+            set(homeZoom, offset: homeOffset)
         } else {
             let ratio = fitted.width / old.width
             set(zoom, offset: CGSize(width: panOffset.width * ratio, height: panOffset.height * ratio))
         }
     }
 
-    func focusMap() { set(homeZoom, offset: homeOffset) }
-    func showAll() { set(1, offset: .zero) }
-
     private func set(_ level: CGFloat, offset: CGSize) {
-        pinchBase = nil
         zoom = level
         panOffset = bounded(offset)
-        panBase = panOffset
     }
 
     private func bounded(_ offset: CGSize) -> CGSize {
@@ -160,31 +145,8 @@ final class FoodMapViewport {
         return CGSize(width: min(dx, max(-dx, offset.width)), height: min(dy, max(-dy, offset.height)))
     }
 
-    func pan(_ translation: CGSize) {
-        guard pinchBase == nil else { return }
-        panOffset = bounded(CGSize(width: panBase.width + translation.width,
-                                   height: panBase.height + translation.height))
-    }
-
-    func endPan() {
-        if pinchBase == nil { panBase = panOffset }
-    }
-
-    func magnify(_ amount: CGFloat, anchor: CGPoint? = nil) {
-        if pinchBase == nil { pinchBase = zoom; panBase = panOffset }
-        let base = pinchBase ?? zoom
-        zoom = min(Self.maxZoom, max(1, base * amount))
-        let ratio = zoom / base
-        let x = (anchor?.x ?? size.width / 2) - size.width / 2
-        let y = (anchor?.y ?? size.height / 2) - size.height / 2
-        panOffset = bounded(CGSize(width: x + (panBase.width - x) * ratio,
-                                   height: y + (panBase.height - y) * ratio))
-    }
-
-    func endMagnify() { set(zoom, offset: panOffset) }
-
-    func step(_ factor: CGFloat) {
-        magnify(factor)
-        endMagnify()
+    // 保留稳定视口，页面重建时不带入边缘回弹的临时偏移。
+    func remember(zoom: CGFloat, offset: CGSize) {
+        set(min(Self.maxZoom, max(1, zoom)), offset: offset)
     }
 }

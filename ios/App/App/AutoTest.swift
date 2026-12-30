@@ -370,12 +370,12 @@ enum AutoTest {
               "省份只显示实际记录，忽略历史类别和照片定位")
         check(Set(origins.world.places) == ["中国", "法国", "日本"] && origins.world.count == 4
               && origins.world.records["中国"]?.map(\.id) == [4,3], "世界地图按国家汇总省市，不重复计数")
-        check(origins.all.places.contains("日本") && origins.all.places.contains(FoodOrigin.missing) && origins.all.count == 5,
-              "全部产地包含未填记录")
+        check(origins.byOrigin["日本"]?.count == 1 && origins.byOrigin[FoodOrigin.missing]?.first?.id == -1,
+              "未填产地记录仍然保留")
         origins.group([["id": 4, "origin_country": "中国"], ["id": 3, "origin_country": "台湾"],
                        ["id": 2, "origin_country": "未知产地"], ["id": 1, "origin_country": "中国香港"]])
         check(origins.world.places == ["中国"] && origins.world.count == 3 && origins.china.count == 3
-              && origins.china.records["中国"]?.count == 1 && origins.all.count == 4, "保留未分省和无法识别的产地")
+              && origins.china.records["中国"]?.count == 1 && origins.byOrigin["未知产地"]?.first?.id == 2, "保留未分省和无法识别的产地")
         check(OriginScope.world.route(for: "中国") == .china && OriginScope.world.route(for: "巴西") == .place("巴西")
               && OriginScope.china.route(for: "中国") == .place("中国"), "从世界地图进入中国或直接查看各地食物")
         let earth = FoodMapGeometry.world
@@ -398,27 +398,42 @@ enum AutoTest {
                   CGRect(origin: .zero, size: phoneMapSize).contains(center), "竖屏初始地图铺满并显示主要产地")
             check(earth.place(at: center, transform: fillTransform, counts: [:]) == "中国", "放大后点选聚焦位置命中中国")
         } else { check(false, "世界地图可聚焦") }
-        geometry.showAll()
-        geometry.magnify(1.1)
-        geometry.magnify(1.2)
-        check(abs(geometry.zoom - 1.2) < 0.001, "捏合倍率相对手势起点，不逐帧累乘")
-        geometry.endMagnify()
-        geometry.magnify(2)
-        check(abs(geometry.zoom - 2.4) < 0.001, "下次捏合沿用上次结束倍率")
-        geometry.endMagnify()
-        geometry.pan(CGSize(width: 10000, height: 10000))
-        geometry.endPan()
-        check(geometry.panOffset.width < 300 && geometry.panOffset.height == 0, "平移受地图实际尺寸限制，不可拖出空白")
-        geometry.showAll()
-        check(geometry.zoom == 1 && geometry.panOffset == .zero, "全图复位清空手势基准")
-        geometry.focusMap()
-        check(geometry.zoom == focusedZoom && geometry.panOffset == focusedOffset, "全图后能回到主要产地")
-        geometry.showAll()
-        geometry.magnify(2, anchor: CGPoint(x: 145, y: 330))
-        geometry.endMagnify()
-        check(abs(geometry.panOffset.width - 50) < 0.001, "捏合以手指位置为中心")
-        geometry.step(0.5)
-        check(geometry.zoom == 1 && geometry.panOffset == .zero, "缩回全图后居中")
+        let mapSurface = FoodMapSurface(scope: .world, viewport: geometry)
+        mapSurface.frame = CGRect(origin: .zero, size: phoneMapSize)
+        mapSurface.setNeedsLayout()
+        mapSurface.layoutIfNeeded()
+        let mapCenter = CGPoint(x: 195, y: 330)
+        if let nativeScroll = mapSurface.subviews.compactMap({ $0 as? UIScrollView }).first,
+           let initialMapTransform = mapSurface.mapTransform {
+            check(nativeScroll.pinchGestureRecognizer != nil && nativeScroll.maximumZoomScale > nativeScroll.zoomScale,
+                  "地图启用原生捏合、拖动和惯性滚动")
+            check(abs(initialMapTransform.ty - (330 + focusedOffset.height)) < 2,
+                  "原生地图保留初始聚焦位置")
+            let features = nativeScroll.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer } ?? []
+            check(features.contains { $0.numberOfTouchesRequired == 1 && $0.numberOfTapsRequired == 2 } &&
+                  features.contains { $0.numberOfTouchesRequired == 2 && $0.numberOfTapsRequired == 1 },
+                  "单指双击和双指轻点可代替缩放按钮")
+            let oldX = nativeScroll.contentOffset.x
+            nativeScroll.setContentOffset(CGPoint(x: oldX - 40, y: nativeScroll.contentOffset.y), animated: false)
+            check(abs((mapSurface.mapTransform?.tx ?? 0) - initialMapTransform.tx - 40) < 1,
+                  "地图拖动后绘制与点选共用滚动坐标")
+            let tapPoint = CGPoint(x: 155, y: 315)
+            if let beforeZoom = mapSurface.mapTransform {
+                let clicked = tapPoint.applying(beforeZoom.inverted())
+                mapSurface.zoom(by: 2, at: tapPoint, animated: false)
+                if let zoomed = mapSurface.mapTransform {
+                    let afterZoom = clicked.applying(zoomed)
+                    check(abs(zoomed.a / beforeZoom.a - 2) < 0.02 && abs(afterZoom.x - mapCenter.x) < 2,
+                          "地图双击以触点放大")
+                } else { check(false, "放大后地图视口可用") }
+            }
+            mapSurface.showAll(animated: false)
+            check(abs(nativeScroll.zoomScale - 1) < 0.01 && abs((mapSurface.mapTransform?.ty ?? 0) - 330) < 2,
+                  "地图缩回全图后居中")
+        } else { check(false, "地图原生滚动容器可用") }
+        geometry.remember(zoom: 2.4, offset: CGSize(width: 10000, height: 10000))
+        check(geometry.panOffset.width < 300 && geometry.panOffset.height == 0, "地图返回时不保留越界回弹偏移")
+        geometry.remember(zoom: 1, offset: .zero)
         let domesticCamera = FoodMapViewport()
         domesticCamera.layout(size: phoneMapSize, geometry: .china, focus: "福建", world: false)
         check(domesticCamera.zoom > 2 && geometry.zoom == 1, "分省地图独立放大，不改变世界地图视口")
